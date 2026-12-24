@@ -56,27 +56,31 @@ def simulate_stream(
     tested through scripted semantic oracle traces or in Factorio itself.
     """
 
-    unsupported_selectors = [
-        entity
-        for entity in circuit.entities
-        if isinstance(entity, SelectorCombinator) and entity.operation != "select"
+    simulator = PhysicalSimulator(circuit)
+    flush = max(circuit.output_phases, default=0) if flush_ticks is None else flush_ticks
+    return [
+        simulator.step(input_stream[tick] if tick < len(input_stream) else {})
+        for tick in range(len(input_stream) + flush)
     ]
-    if unsupported_selectors:
-        modes = ", ".join(sorted({entity.operation for entity in unsupported_selectors}))
-        raise ValueError(
-            "deterministic physical simulation does not evaluate selector mode(s) "
-            f"{modes}; use a scripted semantic oracle trace or target execution"
-        )
 
-    networks = _build_networks(circuit)
-    max_phase = max(circuit.output_phases, default=0)
-    flush = max_phase if flush_ticks is None else flush_ticks
-    total_ticks = len(input_stream) + flush
-    pending_outputs: dict[int, SignalMap] = {}
-    observations: list[tuple[object, ...]] = []
 
-    for tick_index in range(total_ticks):
-        injected = input_stream[tick_index] if tick_index < len(input_stream) else {}
+class PhysicalSimulator:
+    """One independent run of a fixed circuit. Keep its topology unchanged during a run."""
+
+    def __init__(self, circuit: PhysicalCircuit) -> None:
+        _validate_selectors(circuit)
+        self._circuit = circuit
+        self._networks = _build_networks(circuit)
+        self._pending: dict[int, SignalMap] = {}
+
+    def step(self, injected: dict[str, object]) -> tuple[object, ...]:
+        """Drive inputs, observe current ports, then latch combinator outputs for the next tick.
+
+        Return raw values in circuit.outputs order. A device can use these observations
+        to prepare its next input row. No automatic flush or phase alignment occurs.
+        """
+        circuit = self._circuit
+        networks = self._networks
         network_values: dict[NetworkKey, SignalMap] = defaultdict(dict)
 
         for port in circuit.inputs:
@@ -118,7 +122,7 @@ def simulate_stream(
                     for signal, value in entity.signals:
                         _add_signal(network_values[entity_root], signal, value)
 
-        for entity_id, signals in pending_outputs.items():
+        for entity_id, signals in self._pending.items():
             endpoint = WireEndpoint(entity_id, Connector.OUTPUT)
             for color in WireColor:
                 output_root = networks.get((color, endpoint))
@@ -127,13 +131,11 @@ def simulate_stream(
                 for signal, value in signals.items():
                     _add_signal(network_values[output_root], signal, value)
 
-        observations.append(
-            tuple(
-                _read_port_signal(network_values, networks, port.marker_entity, port.signal)
-                if port.signal is not None
-                else _read_port_map(network_values, networks, port.marker_entity)
-                for port in circuit.outputs
-            )
+        observed = tuple(
+            _read_port_signal(network_values, networks, port.marker_entity, port.signal)
+            if port.signal is not None
+            else _read_port_map(network_values, networks, port.marker_entity)
+            for port in circuit.outputs
         )
 
         next_outputs: dict[int, SignalMap] = {}
@@ -147,9 +149,22 @@ def simulate_stream(
             elif isinstance(entity, DeciderCombinator):
                 inputs = _read_input_networks(entity.id, network_values, networks)
                 next_outputs[entity.id] = _eval_decider(entity, inputs)
-        pending_outputs = next_outputs
+        self._pending = next_outputs
+        return observed
 
-    return observations
+
+def _validate_selectors(circuit: PhysicalCircuit) -> None:
+    unsupported_selectors = [
+        entity
+        for entity in circuit.entities
+        if isinstance(entity, SelectorCombinator) and entity.operation != "select"
+    ]
+    if unsupported_selectors:
+        modes = ", ".join(sorted({entity.operation for entity in unsupported_selectors}))
+        raise ValueError(
+            "deterministic physical simulation does not evaluate selector mode(s) "
+            f"{modes}; use a scripted semantic oracle trace or target execution"
+        )
 
 
 def evaluate(circuit: PhysicalCircuit, inputs: dict[str, int]) -> tuple[object, ...]:
