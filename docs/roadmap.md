@@ -351,6 +351,35 @@ A. layout reliability corpus [complete]
 
 H remains optional optimization beyond the accepted C baseline and should proceed only when a concrete application demonstrates a quality/work need. The A-G/I correctness and physical-ABI roadmap is otherwise complete.
 
+## Milestone J — Closed-loop device simulation
+
+The autonomous mall is a long-term integration benchmark. Each shared capability needs an independent
+test outside that application. The existing Level market and scripted oracle traces remain useful
+references. A live device also needs to respond to the controller's preceding physical outputs.
+
+1. **J1 — Physical stepping.** Expose one tick of the deterministic simulator. Test feedback latency,
+   vector pulses, independent runs, and replay through the existing stream API.
+2. **J2 — Device interaction.** Drive a compiled controller through named ports with a stateful
+   external model. Exercise delayed responses and a single-tick completion pulse. Record inputs and
+   outputs for deterministic replay. Verify the same mechanism with a second, unrelated device.
+3. **J3 — Acceptance.** Compare an explicit device model with a small in-game probe. Document which
+   timing and inventory observations are measured and which remain assumptions.
+
 ## Current step
 
-No blocking compiler-roadmap milestone remains. Choose the next step from concrete application needs: resume **H — further multilevel/global physical optimization** when density/work is the limiting factor, or start a new application/compiler milestone with its own acceptance contract. Blueprint-book/container verification should be opened separately if those formats become compiler outputs that need independent auditing.
+J1 introduces `PhysicalSimulator(circuit).step(inputs)` in `factorio_circuit.simulate.physical`.
+Each call returns current port values in physical output order and advances one tick. Feed the
+device's response into the next call. Supply an empty row to advance without external signals.
+Use a fresh instance for each independent run. Keep the circuit fixed during simulation.
+
+Next, test J2 against a compiled controller. Model external behavior at the ports, keeping opaque
+blueprint geometry separate from behavioral simulation.
+
+## Application-driven follow-ups
+
+Evaluate reusable handshake and arbitration circuits, repeated component arrays, indexed vector
+lookup, and scheduling helpers against existing implementations before introducing new APIs.
+For the mall, recover the deterministic scheduling reference and measure one worker, a pair, and
+a larger array. Report shared cost, marginal worker cost, relay count, footprint, latency, and
+compilation time. Test delayed stock visibility and concurrent claims before adding batch policy.
+Reopen H when a measured workload justifies further physical optimization.
