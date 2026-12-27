@@ -379,9 +379,20 @@ See [device simulation](devices.md#closed-loop-simulation) for the timing contra
 Next, compare the timing of one modeled device with an in-game probe for J3. Keep observed
 timing and assumptions separate.
 
+## Milestone K — Reusable communication protocols
+
+K1 combines a stateless fixed-priority selector with a [four-phase grant](grant-protocol.md).
+Validate selection, blocked requests, stable ownership, and rearming through logical traces and
+compiled device feedback. Keep the arbitration policy independent of the grant register.
+
+K2 should test payload capture across independently delayed interfaces. Check that a recipient
+captures exactly one complete packet, including an empty vector, even when acknowledgement is
+delayed. Measure the shared and repeated physical costs before scaling the recipient count.
+J3 remains a separate in-game validation task.
+
 ## Application-driven follow-ups
 
-Evaluate reusable handshake and arbitration circuits, repeated component arrays, indexed vector
+Evaluate repeated component arrays, indexed vector
 lookup, and scheduling helpers against existing implementations before introducing new APIs.
 For the mall, recover the deterministic scheduling reference and measure one worker, a pair, and
 a larger array. Report shared cost, marginal worker cost, relay count, footprint, latency, and
