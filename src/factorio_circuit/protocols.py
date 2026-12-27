@@ -1,8 +1,9 @@
 """Reusable Level protocols built from ordinary circuit expressions and state."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
-from factorio_circuit.frontend import Circuit, CircuitBuildError
+from factorio_circuit.frontend import Circuit, CircuitBuildError, SignalsExpr
 from factorio_circuit.frontend.symbolic import Expr
 from factorio_circuit.ir.physical import SignalId
 
@@ -35,3 +36,48 @@ def hold_grant(
     packet = circuit.constant_signals({_GRANT: 1}) * request.select(candidate, 0)
     state.set(packet, when=(owner == 0) | (request == 0))
     return owner
+
+
+@dataclass(frozen=True, slots=True)
+class PacketCapture:
+    """Stored fields and the four-phase acknowledgement for this recipient."""
+
+    fields: tuple[SignalsExpr, ...]
+    acknowledged: Expr
+
+
+def capture_packet(
+    circuit: Circuit,
+    selected: Expr,
+    fields: Sequence[tuple[SignalsExpr, Expr]],
+) -> PacketCapture:
+    """Capture one packet when selected and all (data, valid) pairs are ready.
+
+    Each valid Level must follow its stable data. Hold all fields and selection
+    through acknowledgement, then clear all controls until acknowledgement falls.
+    Stored data persists through release. Validity is independent of vector contents.
+    """
+    if not fields:
+        raise ValueError("capture_packet requires at least one field")
+    if selected.circuit is not circuit or any(
+        data.circuit is not circuit or valid.circuit is not circuit for data, valid in fields
+    ):
+        raise CircuitBuildError("packet inputs must belong to the supplied circuit")
+
+    complete = selected != 0
+    idle = selected == 0
+    for _, valid in fields:
+        complete = complete & (valid != 0)
+        idle = idle & (valid == 0)
+
+    receipt = circuit.freeze()
+    acknowledged = receipt.sample().signal(_GRANT)
+    take = complete & (acknowledged == 0)
+    stored = []
+    for data, _ in fields:
+        slot = circuit.freeze()
+        stored.append(slot.sample())
+        slot.set(data, when=take)
+
+    receipt.set(circuit.constant_signals({_GRANT: 1}) * take, when=take | idle)
+    return PacketCapture(tuple(stored), acknowledged)
