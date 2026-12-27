@@ -217,6 +217,46 @@ uv run python examples/assembler_device_anchor_probe.py
 
 The second probe exercises the exact-overlap anchor ABI described in `device-anchoring.md`.
 
+## Closed-loop simulation
+
+Use `simulate_closed_loop` with a compiled controller and an external Python device. The device
+receives the tick index and the previous physical outputs by name. At tick zero it receives
+`None`. Each call supplies one input row. For example, this model moves a sensor one step
+towards its target when the previous error was negative.
+
+```python
+from factorio_circuit import Circuit, compile_circuit
+from factorio_circuit.simulate.devices import replay_trace, simulate_closed_loop
+
+source = Circuit("position")
+source.output("error", source.input("position") - 3)
+circuit = compile_circuit(source).physical_circuit
+
+
+class Slider:
+    position = 0
+
+    def __call__(self, tick, previous):
+        if previous is not None and previous["error"] < 0:
+            self.position += 1
+        return {"position": self.position}
+
+
+trace = simulate_closed_loop(circuit, Slider(), ticks=12)
+replay_trace(circuit, trace)
+```
+
+The callback models the environment at ordinary controller ports. Use a fresh model for each
+independent run. Omitted inputs are zero or empty on that tick. Drive an Event payload and its
+`__valid` lane separately, including for zero-valued occurrences. The model owns timing guarantees
+such as minimum separation. Physical output phases remain visible and the runner adds no flush.
+A command observed at tick `t` can first affect inputs at `t + 1`.
+
+Each trace entry snapshots input and output values, including the contents of reused vector buffers.
+Replay drives a fresh simulator with the recorded inputs and reports the first divergent output tick.
+It checks controller reproducibility. Comparing the model with a real device requires a separate
+in-game experiment.
+
 ## Organization rule
 
 Add future fixed peripherals as sibling generator modules under `factorio_circuit.devices`. Shared raw

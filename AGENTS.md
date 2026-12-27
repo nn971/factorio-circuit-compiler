@@ -36,6 +36,14 @@ See `docs/physical-layout.md` for the current layout contract. In particular:
 - Explicit user anchors remain fixed. Automatic public I/O anchors may be recomputed when the occupied envelope changes.
 - Failed sequential relay routing can be a cross-net congestion artifact; one greedy net order does not prove global infeasibility.
 
+## Application benchmarks
+
+Use applications such as Snake and the autonomous mall to expose general compiler and library needs.
+Keep recipe choices, stock targets, and production policy in the application. Express reusable logic
+with existing circuit operations where possible. Give shared components independent tests and
+document their timing and device assumptions. Measure cost per repeated cell separately from shared
+control and wiring. Keep application-specific shortcuts out of lowering, placement, and routing.
+
 ## Change discipline
 
 Prefer removing obsolete compatibility layers over adding another adapter. Keep a type or pass when it enforces a real invariant; avoid milestone-stage abstractions whose only purpose was incremental implementation.
