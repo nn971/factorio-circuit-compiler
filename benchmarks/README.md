@@ -1,5 +1,12 @@
 # Benchmarks
 
+| Workload | Primary coverage |
+| --- | --- |
+| [Snake](snake/README.md) | Periodic state, mapping, display and end-to-end physical layout |
+| [2048](game_2048/README.md) | Shared expression graphs, packing choices and [mapping diagnostics](game_2048/analyze_mapping.py) |
+| [Langton’s Ant](langtons_ant/README.md) | Wide state, indexed updates and interactive controls |
+| [Packet capture](#packet-capture) | Arbitration, independently delayed fields and receiver cost |
+
 `benchmarks/` contains workloads whose primary purpose is measuring or stress-testing the compiler,
 rather than teaching one small language feature.
 
@@ -108,24 +115,23 @@ the failproof safe-folded Snake seed and measures exact entity-footprint occupan
 relay ratio, final relay fixed-point redundancy, routed wire length, and optimizer wall time:
 
 ```bash
-# Strict gate: exits non-zero until the >80% occupancy contract and all other hard criteria pass.
+# Optional strict run with the historical >80% stretch target.
 uv run python -m benchmarks.snake.layout_acceptance \
   --proposals 4096 \
   --seed 0 \
   --json-report /tmp/snake-layout-acceptance.json \
   --output-blueprint /tmp/snake-layout-acceptance.txt
 
-# Development measurement without treating the still-open density target as a command failure.
+# Report measurements regardless of the stretch target.
 uv run python -m benchmarks.snake.layout_acceptance \
   --proposals 4096 --seed 0 --measure-only
 ```
 
-The occupancy numerator is the sum of exact placed Factorio entity footprint areas, including relays;
-the denominator is the exact occupied bounding-box area. Acceptance requires occupancy to be
-**strictly greater than 0.80**. The final layout is also rejected if the general topology-preserving
-relay simplifier can still remove a relay at its fixed point. The default Snake-scale optimizer
-runtime ceiling is 600 seconds and may be overridden explicitly for controlled machine comparisons.
-This heavyweight gate remains opt-in.
+Occupancy divides total placed footprint area, including relays, by the bounding-box area.
+[Milestone C](../docs/milestone-c-acceptance.md) was accepted at **65.12%**. The optional
+strict command still requires greater than 80% by default. It checks for remaining
+removable relays and applies a 600-second default optimizer runtime limit.
+Use `--measure-only` for comparisons.
 
 Accepted Snake milestones and their physical metrics are recorded in
 `benchmarks/snake/baselines.json`. Historical entries are append-only: a new accepted optimization gets

@@ -88,6 +88,12 @@ lowering/ir_to_abstract_physical.py
 
 This lane handles dense Level expressions, periodic/multicycle state, vector operations, physical phases, and optional packing.
 
+For Level vector lowering, enabling packing builds both candidates with the same state timing
+and sampling policy. Each candidate runs [periodic write compaction](temporal-alignment.md#periodic-vector-writes).
+The compiler minimizes implementation combinators, then net count, then endpoint count.
+The packed candidate wins an exact tie. Placement and relay costs are measured separately.
+Disabling packing builds only the unpacked candidate.
+
 ### Event lane
 
 Main entry called by `compile_circuit()`:

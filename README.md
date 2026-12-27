@@ -14,6 +14,9 @@ Python elaboration
 
 `compile_circuit()` is the canonical orchestration entry point. Python executes only as elaboration; symbolic values describe logical streams, while the compiler chooses physical phases, signals, wires, placement, routing, and blueprint serialization.
 
+See the [roadmap](docs/roadmap.md) for completed milestones and open acceptance work.
+The [benchmark index](benchmarks/README.md) covers Snake, 2048, Langton’s Ant and packet capture.
+
 ## Read first
 
 - [`docs/data-contract.md`](docs/data-contract.md) — logical Level/Event/clock/state semantics.
