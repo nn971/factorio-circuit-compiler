@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from factorio_circuit.analysis.latency import FACTORIO_LATENCY
 from factorio_circuit.analysis.state_timing import StateTimingError, StateTimingPlan
 from factorio_circuit.ir.abstract_physical import (
@@ -42,13 +44,6 @@ from .vector_binary import realize_vector_binary
 from .vector_select import realize_vector_select
 from .vector_unary import realize_vector_filter, realize_vector_scalar
 
-type _ConditionBranch = tuple[
-    DeciderCondition,
-    tuple[DeciderCondition, ...],
-    tuple[int, ...],
-    str,
-]
-
 
 class VectorLowerer(_Base):
     """Lower runtime-open vectors and logical clock domains onto Factorio combinators."""
@@ -63,6 +58,7 @@ class VectorLowerer(_Base):
         super().__init__(module, enable_packing=enable_packing, state_timing=state_timing)
         self._clock_counters: dict[int, tuple[int, int, int]] = {}
         self._startup_source: RealizedValue | None = None
+        self._periodic_writes: list[tuple[StateRegister, RealizedVector]] = []
         self._external_sample_period = self.state_timing.uniform_period
 
     def realize(self, value: Value) -> RealizedValue:
@@ -212,42 +208,6 @@ class VectorLowerer(_Base):
             compare_type="and",
         )
 
-    def _emit_condition_union(
-        self,
-        *,
-        branches: tuple[_ConditionBranch, ...],
-        target_phase: int,
-        label: str,
-    ) -> RealizedValue:
-        """OR mutually exclusive conditions by letting their deciders drive one signal/net."""
-
-        if not branches:
-            raise ValueError("condition union requires at least one branch")
-        signal = self._new_signal(label)
-        output_net: int | None = None
-        for primary, additional, input_nets, description in branches:
-            entity = DeciderCombinator(
-                id=self._take_entity_id(),
-                comparator=primary.comparator,
-                left=primary.left,
-                right=primary.right,
-                output_signal=signal,
-                output_constant=1,
-                additional_conditions=additional,
-                description=description,
-            )
-            self.circuit.entities.append(entity)
-            input_endpoint = Endpoint(entity.id, Connector.INPUT)
-            for net in dict.fromkeys(input_nets):
-                self._attach(net, input_endpoint)
-            output_endpoint = Endpoint(entity.id, Connector.OUTPUT)
-            if output_net is None:
-                output_net = self._new_net((signal,), output_endpoint, label=label)
-            else:
-                self._attach(output_net, output_endpoint)
-        assert output_net is not None
-        return RealizedValue(signal, output_net, target_phase)
-
     def _emit_condition_signal(
         self,
         *,
@@ -257,8 +217,43 @@ class VectorLowerer(_Base):
         target_phase: int,
         label: str,
     ) -> RealizedValue:
-        return self._emit_condition_union(
-            branches=((primary, additional, input_nets, label),),
+        signal = self._new_signal(label)
+        entity = DeciderCombinator(
+            id=self._take_entity_id(),
+            comparator=primary.comparator,
+            left=primary.left,
+            right=primary.right,
+            output_signal=signal,
+            output_constant=1,
+            additional_conditions=additional,
+            description=label,
+        )
+        self.circuit.entities.append(entity)
+        for net in dict.fromkeys(input_nets):
+            self._attach(net, Endpoint(entity.id, Connector.INPUT))
+        output_net = self._new_net((signal,), Endpoint(entity.id, Connector.OUTPUT), label=label)
+        return RealizedValue(signal, output_net, target_phase)
+
+    def _periodic_retain(
+        self,
+        ready: RealizedValue,
+        clock_not_equal: DeciderCondition,
+        clock_net: int,
+        control: RealizedValue | None,
+        target_phase: int,
+        label: str,
+    ) -> RealizedValue:
+        """Hold unless startup, clock and the optional write/clear enable all agree."""
+        conditions = [replace(clock_not_equal, compare_type="or")]
+        nets = [ready.net, clock_net]
+        if control is not None:
+            inactive = self._boolean_condition(control, nonzero=False)
+            conditions.append(replace(inactive, compare_type="or"))
+            nets.append(control.net)
+        return self._emit_condition_signal(
+            primary=self._boolean_condition(ready, nonzero=False),
+            additional=tuple(conditions),
+            input_nets=tuple(nets),
             target_phase=target_phase,
             label=label,
         )
@@ -336,34 +331,13 @@ class VectorLowerer(_Base):
         else:
             assert ready is not None
             assert clock_equal is not None and clock_not_equal is not None and clock_net is not None
-            ready_true = self._boolean_condition(ready, nonzero=True)
-            branches: list[_ConditionBranch] = [
-                (
-                    self._boolean_condition(ready, nonzero=False),
-                    (),
-                    (ready.net,),
-                    f"FreezeReg {register.name}: hold before startup",
-                ),
-                (
-                    ready_true,
-                    (clock_not_equal,),
-                    (ready.net, clock_net),
-                    f"FreezeReg {register.name}: hold between logical boundaries",
-                ),
-            ]
-            if control is not None:
-                branches.append(
-                    (
-                        self._boolean_condition(control, nonzero=False),
-                        (ready_true, clock_equal),
-                        (control.net, ready.net, clock_net),
-                        f"FreezeReg {register.name}: hold at inactive logical boundary",
-                    )
-                )
-            hold_value = self._emit_condition_union(
-                branches=tuple(branches),
-                target_phase=target_phase,
-                label=f"FreezeReg {register.name}: hold",
+            hold_value = self._periodic_retain(
+                ready,
+                clock_not_equal,
+                clock_net,
+                control,
+                target_phase,
+                f"FreezeReg {register.name}: hold",
             )
 
         memory_id = self.state_memory_ids[register.name]
@@ -399,6 +373,8 @@ class VectorLowerer(_Base):
                 gate_input = Endpoint(gate.id, Connector.INPUT)
                 self._attach(source.net, gate_input)
                 self._attach(pass_value.net, gate_input)
+            if timing.period > 2:
+                self._periodic_writes.append((register, source))
             self._attach(memory_net, Endpoint(gate.id, Connector.OUTPUT))
 
         if constant_inactive:
@@ -495,35 +471,13 @@ class VectorLowerer(_Base):
         else:
             assert ready is not None
             assert clock_equal is not None and clock_not_equal is not None and clock_net is not None
-            ready_true = self._boolean_condition(ready, nonzero=True)
-            branches: list[_ConditionBranch] = [
-                (
-                    self._boolean_condition(ready, nonzero=False),
-                    (),
-                    (ready.net,),
-                    f"AccumulatorReg {register.name}: retain before startup",
-                ),
-                (
-                    ready_true,
-                    (clock_not_equal,),
-                    (ready.net, clock_net),
-                    f"AccumulatorReg {register.name}: retain between logical boundaries",
-                ),
-            ]
-            if not clear_always:
-                assert clear_realized is not None
-                branches.append(
-                    (
-                        self._boolean_condition(clear_realized, nonzero=False),
-                        (ready_true, clock_equal),
-                        (clear_realized.net, ready.net, clock_net),
-                        f"AccumulatorReg {register.name}: retain at logical boundary",
-                    )
-                )
-            retain = self._emit_condition_union(
-                branches=tuple(branches),
-                target_phase=target_phase,
-                label=f"AccumulatorReg {register.name}: retain",
+            retain = self._periodic_retain(
+                ready,
+                clock_not_equal,
+                clock_net,
+                clear_realized,
+                target_phase,
+                f"AccumulatorReg {register.name}: retain",
             )
 
         for index, add in enumerate(adds):
@@ -603,6 +557,8 @@ class VectorLowerer(_Base):
                 gate_input = Endpoint(gate.id, Connector.INPUT)
                 self._attach(source.net, gate_input)
                 self._attach(active.net, gate_input)
+            if timing.period > 2:
+                self._periodic_writes.append((register, source))
             self._attach(self.state_memory_nets[register.name], Endpoint(gate.id, Connector.OUTPUT))
 
         memory_id = self.state_memory_ids[register.name]

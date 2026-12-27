@@ -87,6 +87,7 @@ def lower_normalized_vectors(
         else:
             outputs.append(lowerer.realize(cast(ScalarValue, value)))
     lowerer._create_output_markers(outputs)
+    lowerer.compact_periodic_writes()
     lowerer.circuit.nets = [
         AbstractNet(
             id=net_id,

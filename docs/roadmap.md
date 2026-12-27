@@ -385,9 +385,14 @@ K1 combines a stateless fixed-priority selector with a [four-phase grant](grant-
 Validate selection, blocked requests, stable ownership, and rearming through logical traces and
 compiled device feedback. Keep the arbitration policy independent of the grant register.
 
-K2 should test payload capture across independently delayed interfaces. Check that a recipient
-captures exactly one complete packet, including an empty vector, even when acknowledgement is
-delayed. Measure the shared and repeated physical costs before scaling the recipient count.
+K2 adds [packet capture](grant-protocol.md#capturing-a-packet) and a
+[component census](../benchmarks/README.md#packet-capture). Tests cover independent field timing,
+delayed acknowledgement, repeated and empty packets, and two separately compiled recipients.
+
+K3 reduces [periodic state write costs](temporal-alignment.md#periodic-vector-writes) by
+combining retention conditions and replacing private vector delay tails with periodic snapshots.
+The next comparison should measure shared control and the cost of inter-module wiring in an
+assembled array. Include stand-alone templates as a baseline.
 J3 remains a separate in-game validation task.
 
 ## Application-driven follow-ups
