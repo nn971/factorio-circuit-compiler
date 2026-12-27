@@ -94,9 +94,7 @@ def test_compiled_dispatch_selects_only_one_recipient() -> None:
     draining = False
     for _ in range(200):
         left, right = requests[transaction]
-        (owner,) = dispatch.step(
-            {"request": int(not draining), "ready_0": left, "ready_1": right}
-        )
+        (owner,) = dispatch.step({"request": int(not draining), "ready_0": left, "ready_1": right})
         outputs = [
             cell.step(
                 {
