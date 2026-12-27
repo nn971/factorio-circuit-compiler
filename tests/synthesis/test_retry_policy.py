@@ -5,6 +5,7 @@ from factorio_circuit.synthesis.open_vector import (
     _layout_candidate_score,
     _placement_attempt_count,
     _placement_attempt_options,
+    _retryable_layout_error,
 )
 from factorio_circuit.synthesis.placement import PlacementOptions
 
@@ -118,3 +119,12 @@ def test_retry_score_uses_area_then_wire_length_as_tiebreaks() -> None:
     long_score = _layout_candidate_score(circuit, positions, long_tree, restart=0)
 
     assert short_score < long_score
+
+
+def test_joint_bootstrap_exhaustion_allows_constructive_fallback() -> None:
+    failure = ValueError(
+        "could not construct an initial reach-safe joint topology after deterministic global "
+        "rip-up/reorder attempts: group=4"
+    )
+    assert _retryable_layout_error(failure)
+    assert not _retryable_layout_error(ValueError("invalid circuit"))

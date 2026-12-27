@@ -109,7 +109,7 @@ def _joint_capacity_fill(
 
 
 def _retryable_layout_error(error: ValueError) -> bool:
-    """Classify the two retryable routing failures still emitted by current synthesis paths."""
+    """Classify routing failures eligible for constructive fallback or a fresh placement."""
 
     message = str(error)
     return any(
@@ -117,6 +117,7 @@ def _retryable_layout_error(error: ValueError) -> bool:
         for marker in (
             "parallel lanes and grid search were both exhausted",
             "outside conservative wire reach",
+            "could not construct an initial reach-safe joint topology",
         )
     )
 
