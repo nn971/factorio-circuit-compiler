@@ -236,3 +236,45 @@ def test_fresh_level_input_keeps_exact_stream_semantics(optimize: bool) -> None:
         optimize=optimize,
         between_rows=noise,
     )
+
+
+@pytest.mark.parametrize("accumulate", [False, True])
+@pytest.mark.parametrize("optimize", [False, True])
+def test_periodic_snapshot_preserves_boundary_vector(accumulate: bool, optimize: bool) -> None:
+    circuit = Circuit("periodic_snapshot")
+    data = circuit.signals("data")
+    enable = circuit.input("enable")
+    memory = circuit.accumulator() if accumulate else circuit.freeze()
+    old = memory.sample()
+    control = old.signal(VALUE)
+    for _ in range(4):
+        control = control + 1
+    if accumulate:
+        memory.add(data)
+        memory.clear(when=control == enable)
+    else:
+        memory.set(data, when=control != enable)
+    circuit.output("held", old)
+
+    result = lower_to_abstract_physical(circuit, optimize=optimize)
+    descriptions = [entity.description for entity in result.abstract_physical.entities]
+    assert descriptions.count("periodic vector snapshot: capture") == 1
+    assert descriptions.count("periodic vector snapshot: retain") == 1
+    assert descriptions.count("vector phase alignment delay") == 1
+
+    other = SignalId("item", "iron-plate")
+    stream = [
+        {"data": {VALUE: 3, other: 7}, "enable": 0},
+        {"data": {VALUE: 17}, "enable": 7},
+        {"data": {}, "enable": -1},
+        {"data": {VALUE: -2}, "enable": 0},
+        {"data": {other: 11}, "enable": 2},
+        {"data": {VALUE: 5}, "enable": 0},
+        {},
+    ]
+    _assert_periodic_stream(
+        circuit,
+        stream,
+        optimize=optimize,
+        between_rows=[{"data": {VALUE: 999, other: -77}, "enable": 4}],
+    )

@@ -372,12 +372,32 @@ Each call returns current port values in physical output order and advances one 
 device's response into the next call. Supply an empty row to advance without external signals.
 Use a fresh instance for each independent run. Keep the circuit fixed during simulation.
 
-Next, test J2 against a compiled controller. Model external behavior at the ports, keeping opaque
-blueprint geometry separate from behavioral simulation.
+J2 adds named feedback and deterministic replay in `factorio_circuit.simulate.devices`.
+See [device simulation](devices.md#closed-loop-simulation) for the timing contract and
+`tests/integration/test_device_feedback.py` for compiled actuator and sensor examples.
+
+Next, compare the timing of one modeled device with an in-game probe for J3. Keep observed
+timing and assumptions separate.
+
+## Milestone K — Reusable communication protocols
+
+K1 combines a stateless fixed-priority selector with a [four-phase grant](grant-protocol.md).
+Validate selection, blocked requests, stable ownership, and rearming through logical traces and
+compiled device feedback. Keep the arbitration policy independent of the grant register.
+
+K2 adds [packet capture](grant-protocol.md#capturing-a-packet) and a
+[component census](../benchmarks/README.md#packet-capture). Tests cover independent field timing,
+delayed acknowledgement, repeated and empty packets, and two separately compiled recipients.
+
+K3 reduces [periodic state write costs](temporal-alignment.md#periodic-vector-writes) by
+combining retention conditions and replacing private vector delay tails with periodic snapshots.
+The next comparison should measure shared control and the cost of inter-module wiring in an
+assembled array. Include stand-alone templates as a baseline.
+J3 remains a separate in-game validation task.
 
 ## Application-driven follow-ups
 
-Evaluate reusable handshake and arbitration circuits, repeated component arrays, indexed vector
+Evaluate repeated component arrays, indexed vector
 lookup, and scheduling helpers against existing implementations before introducing new APIs.
 For the mall, recover the deterministic scheduling reference and measure one worker, a pair, and
 a larger array. Report shared cost, marginal worker cost, relay count, footprint, latency, and

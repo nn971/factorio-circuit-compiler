@@ -51,9 +51,28 @@ Stateful HOLD is not exact transport. A HOLD captures a token and keeps a repres
 across an interval; periodic Level output materialization already uses explicit capture/feedback
 cells for this purpose.
 
-Event/pulse physical lowering is currently outside the supported abstract-physical lowering scope.
-When it is added, pulse transport and pulse HOLD must receive their own operations rather than being
-folded into `delay_to()`.
+Event/pulse lowering has separate timing rules. The periodic transformation below applies only
+to Level state writes.
+
+## Periodic vector writes
+
+A periodic FreezeReg writes only when startup is complete, the clock matches, and the set
+condition is active. Its previous contents must survive if any one condition fails. One decider
+can test these alternatives with OR. The same rule applies to retaining an accumulator unless
+a clear is committed. The period-one cases keep their existing handling.
+
+After all consumers have been lowered, a private chain of vector delays into a periodic write
+gate can use a clocked snapshot. Suppose the gate reads at ticks T + kP and a delay suffix has
+length h, with 3 ≤ h ≤ P. Capture the prefix wire at T − h + kP. The capture decider makes
+that sample available one tick later. The feedback decider retains it through T − h + (k+1)P
+inclusive. This interval contains T + kP even when h = P. The two deciders copy only the data
+network, leaving any payload lane that coincides with the clock signal intact.
+
+This replaces h identities with two deciders and uses the existing modulo clock. The write
+gate's startup guard masks any earlier clock residues. The pass retains at least one private
+identity before capture for wire isolation and stops at shared nets. Other observers continue
+to see their original streams. The snapshot is local to the periodic gate and provides no
+general guarantee about intervening ticks.
 
 ## Compatibility `delay_to()`
 
