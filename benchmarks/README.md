@@ -162,3 +162,25 @@ When comparing compiler strategies, record at least:
 Keep benchmark assertions focused. Exact counts are useful for deliberate stable regression guards, but
 exploratory optimizer measurements should not turn every current heuristic into an architectural
 contract. Heavy benchmarks should be opt-in unless their runtime becomes small enough for routine CI.
+
+## Packet capture
+
+Run `uv run python -m benchmarks.packet_capture` to compile the shared priority arbiter and
+a single addressed receiver separately. The input size is the number of recipients for the
+arbiter and the number of independent vector fields for the receiver. The receiver includes
+the comparison against address 1. Each field has its own scalar valid input.
+
+| Module | Size | Combinators | Relays | Total entities | State period | Output phases |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Arbiter | 1 | 31 | 0 | 34 | 4 | 4 |
+| Arbiter | 2 | 44 | 0 | 48 | 4 | 7 |
+| Arbiter | 4 | 79 | 0 | 85 | 4 | 13 |
+| Receiver | 1 | 41 | 1 | 47 | 5 | 1, 2 |
+| Receiver | 2 | 58 | 2 | 68 | 5 | 2, 2, 3 |
+| Receiver | 3 | 79 | 6 | 96 | 5 | 3, 3, 3, 4 |
+
+These measurements use the default compiler and placement settings. Periods and phases are
+physical ticks. Receiver phases list stored fields in order followed by acknowledgement.
+Total entities include markers and relays. For two recipients and two fields, the separate
+modules use 44 + 2 × 58 = 160 implementation combinators. This subtotal excludes inter-module
+wiring, sender logic and device hardware. Recheck timing after composition or changing settings.
