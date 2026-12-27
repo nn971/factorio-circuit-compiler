@@ -372,8 +372,12 @@ Each call returns current port values in physical output order and advances one 
 device's response into the next call. Supply an empty row to advance without external signals.
 Use a fresh instance for each independent run. Keep the circuit fixed during simulation.
 
-Next, test J2 against a compiled controller. Model external behavior at the ports, keeping opaque
-blueprint geometry separate from behavioral simulation.
+J2 adds named feedback and deterministic replay in `factorio_circuit.simulate.devices`.
+See [device simulation](devices.md#closed-loop-simulation) for the timing contract and
+`tests/integration/test_device_feedback.py` for compiled actuator and sensor examples.
+
+Next, compare the timing of one modeled device with an in-game probe for J3. Keep observed
+timing and assumptions separate.
 
 ## Application-driven follow-ups
 
