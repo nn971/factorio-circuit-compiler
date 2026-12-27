@@ -86,3 +86,23 @@ confirms capture. Job completion needs its own signal.
 The atomic update applies at logical reactions. Physical output phases can differ. Account for
 phase and path differences before reading the saved fields from another module. The default
 sampling policy is used by the [physical probes](../benchmarks/README.md#packet-capture).
+
+## Connected recipients
+
+`dispatch_packet(circuit, request, ready, fields)` joins the priority grant and
+a capture slot for each ready input. All slots sample the same fields. The
+one-based `owner` selects `recipients[owner - 1]` when nonzero. The shared
+`acknowledged` count sums the local receipts. Under the four-phase contract
+at most one slot acknowledges at a time.
+
+Hold the complete packet through the shared receipt. Start a consumer once on
+its local rising receipt and keep its readiness low until completion. Other
+consumers may run concurrently. Before the next request, observe both shared
+receipt and owner low and allow all valid lines to clear at every recipient.
+The [array test](../tests/integration/test_packet_array.py) leaves an extra
+state period low after both outputs clear. It assumes one jointly compiled
+circuit with no extra external delay between slots. Allow additional settling
+time or use a release barrier if connecting separately clocked modules.
+
+The [benchmark](../benchmarks/packet_array.py) exposes local data and receipts
+for observation. The sender and consumer completion logic are external.

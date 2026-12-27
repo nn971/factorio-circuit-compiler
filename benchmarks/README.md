@@ -5,6 +5,7 @@
 | [Snake](snake/README.md) | Periodic state, mapping, display and end-to-end physical layout |
 | [2048](game_2048/README.md) | Shared expression graphs, packing choices and [mapping diagnostics](game_2048/analyze_mapping.py) |
 | [Langton’s Ant](langtons_ant/README.md) | Wide state, indexed updates and interactive controls |
+| [Autonomous mall](#autonomous-mall) | Recipe dependency planning, reservations and concurrent dispatch |
 | [Packet capture](#packet-capture) | Arbitration, independently delayed fields and receiver cost |
 
 `benchmarks/` contains workloads whose primary purpose is measuring or stress-testing the compiler,
@@ -190,3 +191,55 @@ physical ticks. Receiver phases list stored fields in order followed by acknowle
 Total entities include markers and relays. For two recipients and two fields, the separate
 modules use 44 + 2 × 58 = 160 implementation combinators. This subtotal excludes inter-module
 wiring, sender logic and device hardware. Recheck timing after composition or changing settings.
+
+### Connected recipients
+
+Run `uv run python -m benchmarks.packet_array` to compile the standalone controls
+and the addressed array with two shared vector fields. Each array is one routed
+circuit including arbitration, fanout, per-slot observations and a summed reply.
+The measurements use the same default settings as the separate modules above.
+Compile times are sample wall times in seconds. Footprints include port markers
+and relays. Phases give owner, stored fields, local receipt and summed receipt
+in ticks. The connected state period is five ticks throughout.
+
+| Slots | Separate logic | Connected logic | Relays | Wires | Entities | Tiles | Phases | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| 1 | 89 | 93 | 4 | 138 | 108 | 19 × 15 | 3 / 5 / 6 / 6 | 1.67 |
+| 2 | 160 | 158 | 23 | 244 | 196 | 27 × 22 | 6 / 8 / 9 / 10 | 5.04 |
+| 4 | 311 | 287 | 61 | 486 | 371 | 35 × 30 | 12 / 14 / 15 / 19 | 32.06 |
+
+The second slot adds 65 implementation combinators, 19 relays and 106 wires,
+including changes to shared control and routing. This measurement excludes
+assemblers, consumers and sender policy. It does not imply a fixed tile pitch.
+
+The default eight-slot run was stopped after more than seven minutes.
+To compare all four sizes with the same smaller placement budget, run
+`uv run python -m benchmarks.packet_array --quick --sizes 1 2 4 8`.
+This uses one placement attempt with 256 iterations and a target fill of 0.48.
+The standalone eight-way arbiter uses 185 implementation combinators.
+
+| Slots | Separate logic | Connected logic | Relays | Wires | Entities | Tiles | Phases | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| 1 | 89 | 93 | 17 | 151 | 121 | 25 × 18 | 3 / 5 / 6 / 6 | 0.34 |
+| 2 | 160 | 158 | 58 | 279 | 231 | 31 × 28 | 6 / 8 / 9 / 10 | 1.56 |
+| 4 | 311 | 287 | 110 | 551 | 420 | 43 × 37 | 12 / 14 / 15 / 19 | 7.12 |
+| 8 | 649 | 592 | 313 | 1240 | 944 | 59 × 49 | 24 / 26 / 27 / 35 | 54.66 |
+
+The 1- and 2-slot checks run by default. For 4 and 8 slots with quick placement use
+`uv run pytest -m benchmark tests/integration/test_packet_array.py`.
+
+## Autonomous mall
+
+Run `uv run python -m benchmarks.autonomous_mall.fast_splitter` for the offline
+two-worker reference. It expands deficits through a single-output recipe DAG
+and dispatches feasible jobs in prerequisite order. Missing producers represent
+external inputs. Stock includes all reserved inputs until completion. Promised
+products cover future demand but cannot be spent. A live roboport observation
+can exclude materials already in transit and needs separate accounting.
+
+Run `uv run pytest -s -m acceptance tests/benchmarks/autonomous_mall/test_dispatch.py`
+to send recipe and ingredient vectors through a compiled two-slot dispatcher.
+Python supplies the scheduler and workers. The fixed 83- and 31-tick service
+times exercise overlapping jobs and out-of-order completion. They are synthetic.
+With no bonuses or starting intermediates, five fast splitters consume 230 iron
+plates and 113 copper plates over 268 single-craft jobs, leaving one cable.
