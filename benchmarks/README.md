@@ -172,15 +172,15 @@ the comparison against address 1. Each field has its own scalar valid input.
 
 | Module | Size | Combinators | Relays | Total entities | State period | Output phases |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Arbiter | 1 | 33 | 0 | 36 | 4 | 4 |
-| Arbiter | 2 | 46 | 0 | 50 | 4 | 7 |
-| Arbiter | 4 | 81 | 0 | 87 | 4 | 13 |
-| Receiver | 1 | 47 | 0 | 52 | 5 | 1, 2 |
-| Receiver | 2 | 70 | 2 | 80 | 5 | 2, 2, 3 |
-| Receiver | 3 | 96 | 4 | 111 | 5 | 3, 3, 3, 4 |
+| Arbiter | 1 | 31 | 0 | 34 | 4 | 4 |
+| Arbiter | 2 | 44 | 0 | 48 | 4 | 7 |
+| Arbiter | 4 | 79 | 0 | 85 | 4 | 13 |
+| Receiver | 1 | 41 | 1 | 47 | 5 | 1, 2 |
+| Receiver | 2 | 58 | 2 | 68 | 5 | 2, 2, 3 |
+| Receiver | 3 | 79 | 6 | 96 | 5 | 3, 3, 3, 4 |
 
 These measurements use the default compiler and placement settings. Periods and phases are
 physical ticks. Receiver phases list stored fields in order followed by acknowledgement.
 Total entities include markers and relays. For two recipients and two fields, the separate
-modules use 46 + 2 × 70 = 186 implementation combinators. This subtotal excludes inter-module
+modules use 44 + 2 × 58 = 160 implementation combinators. This subtotal excludes inter-module
 wiring, sender logic and device hardware. Recheck timing after composition or changing settings.

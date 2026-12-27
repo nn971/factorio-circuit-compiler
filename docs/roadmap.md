@@ -389,8 +389,10 @@ K2 adds [packet capture](grant-protocol.md#capturing-a-packet) and a
 [component census](../benchmarks/README.md#packet-capture). Tests cover independent field timing,
 delayed acknowledgement, repeated and empty packets, and two separately compiled recipients.
 
-Next, measure the cost of transporting vector fields to the capture registers. Compare alternatives
-on the same feedback traces before scaling to larger arrays.
+K3 reduces [periodic state write costs](temporal-alignment.md#periodic-vector-writes) by
+combining retention conditions and replacing private vector delay tails with periodic snapshots.
+The next comparison should measure shared control and the cost of inter-module wiring in an
+assembled array. Include stand-alone templates as a baseline.
 J3 remains a separate in-game validation task.
 
 ## Application-driven follow-ups
