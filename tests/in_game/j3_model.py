@@ -11,6 +11,11 @@ Assumed rules (not fitted per run):
 - the input inserter moves plates only while enable is high, one item per measured pickup period;
 - one craft starts once both plates have reached the machine and runs for the measured duration;
 - the output inserter moves the single gear to the provider once.
+
+The model supports only this single-craft protocol: exactly two initial plates, binary enable
+values, and at most one sustained enable interval (an optional disabled prefix followed by enable
+held high). Interrupted or repeated enable intervals are rejected explicitly rather than
+approximated.
 """
 
 from __future__ import annotations
@@ -78,15 +83,33 @@ def predict_trial(
     timing: AssemblerTiming,
     initial_requester_plates: int = RECIPE_PLATES,
 ) -> PredictedTrial:
-    """Predict dock values for each tick of an observed-enable window."""
+    """Predict dock values for each tick of an observed-enable window.
 
-    first_enabled = next((index for index, value in enumerate(enable) if value > 0), None)
+    Tick indices and predicted readings are relative to the supplied enable window.
+    """
+
+    if initial_requester_plates != RECIPE_PLATES:
+        raise ValueError(
+            "the J3 model supports only the single-craft protocol with exactly "
+            f"{RECIPE_PLATES} initial plates, got {initial_requester_plates}"
+        )
+    values = [int(value) for value in enable]
+    for index, value in enumerate(values):
+        if value not in (0, 1):
+            raise ValueError(
+                f"enable values must be binary 0/1; got {value!r} at window index {index}"
+            )
+    first_enabled = next((index for index, value in enumerate(values) if value > 0), None)
+    if first_enabled is not None and any(value == 0 for value in values[first_enabled + 1 :]):
+        raise ValueError(
+            "the J3 model does not support interrupted enable schedules; enable must remain "
+            "high after the disabled prefix"
+        )
     pickup_times: list[int] = []
     craft_start: int | None = None
     craft_end: int | None = None
-    if first_enabled is not None and initial_requester_plates >= RECIPE_PLATES:
-        pickups = initial_requester_plates // RECIPE_PLATES * RECIPE_PLATES
-        for index in range(pickups):
+    if first_enabled is not None:
+        for index in range(RECIPE_PLATES):
             pickup_times.append(
                 first_enabled + timing.requester_first_pickup + index * timing.pickup_period
             )
@@ -104,7 +127,7 @@ def predict_trial(
         provider_tick = craft_end + timing.output_insertion_delay + timing.provider_dock_delay
 
     ticks: list[PredictedTick] = []
-    for index, enable_value in enumerate(enable):
+    for index, enable_value in enumerate(values):
         pickups_visible = sum(
             1 for pickup in pickup_times if pickup + timing.requester_dock_delay <= index
         )

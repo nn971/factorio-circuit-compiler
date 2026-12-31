@@ -23,9 +23,18 @@ from factorio_circuit.blueprint.verify import (
     decode_blueprint_string,
 )
 from factorio_circuit.devices._blueprint import encode_blueprint
+from factorio_circuit.simulate.physical import PhysicalSimulator
 from tools.factorio_test.archive import EnginePrerequisiteError, _validate_archive_members
-from tools.factorio_test.blueprints import calibration_blueprint, make_fixture
-from tools.factorio_test.compare import Mismatch, compare_snapshots
+from tools.factorio_test.blueprints import (
+    bind_compiled_ports,
+    calibration_blueprint,
+    make_fixture,
+)
+from tools.factorio_test.compare import (
+    Mismatch,
+    compare_snapshots,
+    compare_trace_to_simulator,
+)
 from tools.factorio_test.fixture import (
     PortBinding,
     lua_string_module,
@@ -37,13 +46,16 @@ from tools.factorio_test.records import (
     EngineRunError,
     IncompleteRunError,
     MissingRecordError,
+    RunTrace,
     StaleRecordError,
     TraceOrderError,
+    TraceRow,
     TruncatedTraceError,
     WrongVersionError,
     load_artifacts,
     load_completed_run,
 )
+from tools.factorio_test.repeatability import compare_artifact_roots
 
 RUN_ID = "unit-run"
 CASE = "unit-case"
@@ -64,7 +76,8 @@ def _write_artifacts(
     case: str = CASE,
     engine_version: str = ENGINE_VERSION,
     schema: int = 1,
-    complete: bool = True,
+    record_complete: bool = True,
+    trace_complete: bool = True,
     status: str = "passed",
     expected_rows: int = 3,
     observed_rows: int = 3,
@@ -81,6 +94,7 @@ def _write_artifacts(
         "run_id": run_id,
         "engine_version": engine_version,
         "status": status,
+        "complete": record_complete,
         "expected_rows": expected_rows,
         "observed_rows": observed_rows,
         "diagnostics": [],
@@ -95,7 +109,7 @@ def _write_artifacts(
         "case": case,
         "run_id": run_id,
         "engine_version": engine_version,
-        "complete": complete,
+        "complete": trace_complete,
         "expected_rows": expected_rows,
         "rows": rows,
     }
@@ -182,9 +196,35 @@ def test_wrong_version_or_schema_is_rejected(tmp_path: Path, overrides: dict[str
         _load(tmp_path)
 
 
-def test_incomplete_record_is_rejected(tmp_path: Path) -> None:
-    _write_artifacts(tmp_path, complete=False)
-    with pytest.raises(IncompleteRunError):
+def test_passing_record_with_complete_false_is_rejected(tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, record_complete=False)
+    with pytest.raises(IncompleteRunError, match="final record is marked incomplete"):
+        _load(tmp_path)
+
+
+def test_passing_record_with_missing_complete_is_rejected(tmp_path: Path) -> None:
+    _write_artifacts(tmp_path)
+    record_path = tmp_path / f"{RUN_ID}.record.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    del record["complete"]
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(IncompleteRunError, match="missing field 'complete'"):
+        _load(tmp_path)
+
+
+def test_passing_trace_with_complete_false_is_rejected(tmp_path: Path) -> None:
+    _write_artifacts(tmp_path, trace_complete=False)
+    with pytest.raises(IncompleteRunError, match="trace is marked incomplete"):
+        _load(tmp_path)
+
+
+def test_passing_trace_with_missing_complete_is_rejected(tmp_path: Path) -> None:
+    _write_artifacts(tmp_path)
+    trace_path = tmp_path / f"{RUN_ID}.trace.json"
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    del trace["complete"]
+    trace_path.write_text(json.dumps(trace), encoding="utf-8")
+    with pytest.raises(IncompleteRunError, match="trace complete must be a boolean"):
         _load(tmp_path)
 
 
@@ -300,6 +340,100 @@ def test_removed_expected_wire_is_detected_by_independent_verifier() -> None:
     )
 
 
+def _scalar_observation(port: PortBinding, value: int) -> dict[str, object]:
+    assert port.signal is not None
+    signals = (
+        []
+        if value == 0
+        else [
+            {
+                "type": port.signal.kind,
+                "name": port.signal.name,
+                "quality": port.signal.quality,
+                "count": value,
+            }
+        ]
+    )
+    return {"connector_present": True, "connected": True, "signals": signals}
+
+
+def _simulator_trace_row(
+    index: int,
+    tick: int,
+    x_port: PortBinding,
+    y_port: PortBinding,
+    x_value: int,
+    y_value: int,
+) -> TraceRow:
+    return TraceRow(
+        index=index,
+        tick=tick,
+        raw={
+            "index": index,
+            "tick": tick,
+            "inputs": {"x": _scalar_observation(x_port, x_value)},
+            "outputs": {"y": _scalar_observation(y_port, y_value)},
+            "probes": {},
+            "applied": {},
+        },
+    )
+
+
+def test_simulator_comparison_reports_the_physical_output_port() -> None:
+    source = Circuit("simulator_port_mismatch")
+    x = source.input("x")
+    source.output("y", x + 1)
+    result = compile_circuit(source)
+    ports = bind_compiled_ports(result)
+    bindings = {port.name: port for port in ports}
+    simulator = PhysicalSimulator(result.physical_circuit)
+    values = [0, 5, 5, 0, 0]
+    rows: list[TraceRow] = []
+    for index, value in enumerate(values):
+        observed = simulator.step({"x": value})
+        rows.append(
+            _simulator_trace_row(
+                index,
+                100 + index,
+                bindings["x"],
+                bindings["y"],
+                value,
+                int(observed[0]),
+            )
+        )
+    trace = RunTrace(
+        schema=1,
+        case=CASE,
+        run_id=RUN_ID,
+        engine_version=ENGINE_VERSION,
+        complete=True,
+        expected_rows=len(rows),
+        rows=tuple(rows),
+        raw={},
+    )
+    assert compare_trace_to_simulator(trace, result.physical_circuit, bindings) is None
+    mutated = list(rows)
+    mutated[2] = _simulator_trace_row(2, 102, bindings["x"], bindings["y"], values[2], 999)
+    bad_trace = RunTrace(
+        schema=1,
+        case=CASE,
+        run_id=RUN_ID,
+        engine_version=ENGINE_VERSION,
+        complete=True,
+        expected_rows=len(rows),
+        rows=tuple(mutated),
+        raw={},
+    )
+    mismatch = compare_trace_to_simulator(bad_trace, result.physical_circuit, bindings)
+    assert isinstance(mismatch, Mismatch)
+    assert mismatch.index == 2
+    assert mismatch.tick == 102
+    assert mismatch.port == "y"
+    assert mismatch.expected == {bindings["y"].signal.key: 6}  # type: ignore[union-attr]
+    assert mismatch.actual == {bindings["y"].signal.key: 999}  # type: ignore[union-attr]
+    assert "port 'y'" in mismatch.describe()
+
+
 def test_fixture_requires_explicit_full_drive_rows() -> None:
     blueprint, ports = calibration_blueprint()
     fixture = make_fixture(
@@ -386,3 +520,45 @@ def test_archive_member_validation_rejects_traversal_and_links() -> None:
         pytest.raises(EnginePrerequisiteError, match="unsupported archive member"),
     ):
         _validate_archive_members(archive)
+
+
+def test_repeatability_comparison_accepts_matching_traces_and_detects_difference(
+    tmp_path: Path,
+) -> None:
+    before_root = tmp_path / "before"
+    after_root = tmp_path / "after"
+    for root, run_id in ((before_root, "before-run"), (after_root, "after-run")):
+        _write_artifacts(
+            root / "case-run" / "script-output",
+            run_id=run_id,
+        )
+    summary = compare_artifact_roots(before_root, after_root)
+    assert summary["repeatable"] is True
+    assert summary["mismatches"] == []
+    assert summary["runs"] == {
+        "before": {"passed": 1, "failed": 0},
+        "after": {"passed": 1, "failed": 0},
+    }
+    rows = _trace_rows(3)
+    rows[1]["outputs"] = {
+        "y": {
+            "connector_present": True,
+            "connected": True,
+            "signals": [
+                {
+                    "type": "virtual",
+                    "name": "signal-A",
+                    "quality": "normal",
+                    "count": 9,
+                }
+            ],
+        }
+    }
+    _write_artifacts(
+        after_root / "case-run" / "script-output",
+        run_id="after-run",
+        trace_rows=rows,
+    )
+    mismatch = compare_artifact_roots(before_root, after_root)
+    assert mismatch["repeatable"] is False
+    assert mismatch["mismatches"] == [{"case": CASE, "reason": "normalized trace differs"}]

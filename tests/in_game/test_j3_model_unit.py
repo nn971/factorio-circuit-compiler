@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.in_game.j3_model import AssemblerTiming, predict_trial
 from tests.in_game.j3_support import measured_contract
 
@@ -55,3 +57,32 @@ def test_model_delayed_enable_shifts_all_transitions_by_same_offset() -> None:
     assert delayed.provider_contents_tick - base.provider_contents_tick == 17
     assert delayed.working_total == base.working_total
     assert delayed.finished_total == base.finished_total
+
+
+def test_model_rejects_interrupted_enable_schedules() -> None:
+    with pytest.raises(ValueError, match="interrupted enable"):
+        predict_trial([0, 0, 1, 1, 0, 1], timing=_timing())
+    with pytest.raises(ValueError, match="interrupted enable"):
+        predict_trial([1, 0, 0], timing=_timing())
+
+
+def test_model_rejects_non_single_craft_stock() -> None:
+    with pytest.raises(ValueError, match="single-craft protocol"):
+        predict_trial([1] * 10, timing=_timing(), initial_requester_plates=4)
+
+
+def test_model_rejects_non_binary_enable_values() -> None:
+    with pytest.raises(ValueError, match="binary"):
+        predict_trial([0, 2, 1], timing=_timing())
+
+
+def test_model_accepts_disabled_prefix_before_sustained_enable() -> None:
+    timing = _timing()
+    window = predict_trial([0] * 19 + [1] * 100, timing=timing)
+    first_enabled = 19
+    assert all(not tick.enable for tick in window.ticks[:first_enabled])
+    assert all(tick.requester_plates == 2 for tick in window.ticks[:first_enabled])
+    assert all(tick.working == 0 for tick in window.ticks[:first_enabled])
+    assert window.working_tick == first_enabled + 40
+    assert window.finished_tick == first_enabled + 64
+    assert window.provider_contents_tick == first_enabled + 77

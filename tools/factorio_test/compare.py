@@ -150,7 +150,11 @@ def compare_trace_to_simulator(
     circuit: PhysicalCircuit,
     bindings: Mapping[str, PortBinding],
 ) -> Mismatch | None:
-    """Compare every defined physical output tick-by-tick with a fresh simulator."""
+    """Compare every defined physical output tick-by-tick with a fresh simulator.
+
+    Row snapshots are keyed directly by physical output port name so a first mismatch reports the
+    actual output port rather than a container label.
+    """
 
     simulator = PhysicalSimulator(circuit)
     expected_rows: list[dict[str, object]] = []
@@ -159,13 +163,13 @@ def compare_trace_to_simulator(
         injected = simulator_input_row(row, circuit, bindings)
         observed = simulator.step(injected)
         expected_outputs = simulator_output_snapshot(observed, circuit)
-        actual_outputs = {
+        actual_outputs: dict[str, object] = {
             port.name: observed_port_map(row, "output", bindings[port.name])
             for port in circuit.outputs
             if port.name in bindings
         }
-        expected_rows.append({"outputs": expected_outputs})
-        actual_rows.append({"outputs": actual_outputs})
+        expected_rows.append(dict(expected_outputs))
+        actual_rows.append(actual_outputs)
     return compare_snapshots(expected_rows, actual_rows, ticks=[row.tick for row in trace.rows])
 
 

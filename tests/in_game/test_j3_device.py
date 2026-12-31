@@ -217,13 +217,27 @@ def _port(ports: Sequence[PortBinding], name: str) -> PortBinding:
     return matches[0]
 
 
+STOCK_ESTABLISHED_ROW = 2
+
+
 def _assert_model_matches(series: DockSeries, enable_zero: int, timing: AssemblerTiming) -> None:
-    window = slice(enable_zero, enable_zero + OBSERVATION_ROWS)
-    enable = series.enable[window]
-    assert len(enable) == OBSERVATION_ROWS
+    # Start after the initial requester stock is observable at the dock, so the model validates
+    # the whole disabled prefix as well as the post-enable observation window.
+    window_start = STOCK_ESTABLISHED_ROW
+    window_end = enable_zero + OBSERVATION_ROWS
+    enable = series.enable[window_start:window_end]
+    assert enable_zero > window_start
+    assert len(enable) == window_end - window_start
+    assert all(
+        plate_count(series.requester_contents[index]) == 2
+        for index in range(window_start, enable_zero)
+    )
     prediction = predict_trial(enable, timing=timing)
+    first_enabled_offset = enable_zero - window_start
+    assert prediction.ticks[first_enabled_offset].enable == 1
+    assert all(not tick.enable for tick in prediction.ticks[:first_enabled_offset])
     for offset, predicted in enumerate(prediction.ticks):
-        index = enable_zero + offset
+        index = window_start + offset
         observed = {
             "enable": series.enable[index],
             "requester_plates": plate_count(series.requester_contents[index]),
@@ -241,11 +255,11 @@ def _assert_model_matches(series: DockSeries, enable_zero: int, timing: Assemble
         assert observed == expected, (
             f"model dock mismatch at offset {offset}: expected {expected}, observed {observed}"
         )
-    assert prediction.working_tick == 40
+    assert prediction.working_tick == first_enabled_offset + 40
     assert prediction.working_total == 24
-    assert prediction.finished_tick == 64
+    assert prediction.finished_tick == first_enabled_offset + 64
     assert prediction.finished_total == 1
-    assert prediction.provider_contents_tick == 77
+    assert prediction.provider_contents_tick == first_enabled_offset + 77
 
 
 def _run_trial(

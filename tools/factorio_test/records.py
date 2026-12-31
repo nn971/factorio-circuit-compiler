@@ -54,6 +54,7 @@ class FinalRecord:
     run_id: str
     engine_version: str
     status: str
+    complete: bool
     expected_rows: int
     observed_rows: int
     diagnostics: tuple[str, ...]
@@ -160,6 +161,8 @@ def load_artifacts(
     if record.status != "passed":
         diagnostics = "; ".join(record.diagnostics) or "no diagnostics"
         raise EngineRunError(f"engine scenario failed: {diagnostics}")
+    if not record.complete:
+        raise IncompleteRunError("final record is marked incomplete")
     if expected_rows is not None and record.expected_rows != expected_rows:
         raise IncompleteRunError(
             f"final record expected_rows {record.expected_rows} does not match fixture "
@@ -248,6 +251,7 @@ def _parse_record(raw: Mapping[str, object]) -> FinalRecord:
         run_id = _str_field(raw, "run_id")
         engine_version = _str_field(raw, "engine_version")
         status = _str_field(raw, "status")
+        complete = _bool_field(raw, "complete")
         expected_rows = _int_field(raw, "expected_rows")
         observed_rows = _int_field(raw, "observed_rows")
         trace_file = _str_field(raw, "trace_file")
@@ -267,6 +271,7 @@ def _parse_record(raw: Mapping[str, object]) -> FinalRecord:
         run_id=run_id,
         engine_version=engine_version,
         status=status,
+        complete=complete,
         expected_rows=expected_rows,
         observed_rows=observed_rows,
         diagnostics=diagnostics,
@@ -348,4 +353,11 @@ def _str_field(raw: Mapping[str, object], key: str) -> str:
     value = raw[key]
     if not isinstance(value, str):
         raise IncompleteRunError(f"field {key!r} must be a string")
+    return value
+
+
+def _bool_field(raw: Mapping[str, object], key: str) -> bool:
+    value = raw[key]
+    if type(value) is not bool:
+        raise IncompleteRunError(f"field {key!r} must be a boolean")
     return value

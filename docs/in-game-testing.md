@@ -121,11 +121,14 @@ the clean calibration trial measured:
 The measured delays and readings are stored in `tests/in_game/j3_measured_timing.json`. The small
 deterministic model in `tests/in_game/j3_model.py` uses those frozen timing parameters to predict
 requester stock drops, working interval, completion pulse, and provider delivery from input stock,
-enable, and recipe. The disabled control keeps two plates untouched with no work, pulse, or gear.
-The held-out validation trial delays enable by 17 ticks: all transitions and counts stay the same
-relative to the observed enable, and the model is not refitted. Dock rows are also fed into a fresh
-Python recorder from `build_recorder` via `simulate_closed_loop` and `replay_trace`; its outputs
-must equal the real recorder's settled READ values.
+enable, and recipe. It deliberately supports only the single-craft protocol (exactly two plates and
+at most one sustained enable interval) and rejects interrupted enable schedules or different stock
+explicitly. The disabled control keeps two plates untouched with no work, pulse, or gear. The
+held-out validation trial delays enable by 17 ticks: model validation starts after the initial
+requester stock is observable at the dock, includes the whole disabled prefix, and then checks all
+transitions and counts relative to the observed enable; the model is not refitted. Dock rows are
+also fed into a fresh Python recorder from `build_recorder` via `simulate_closed_loop` and
+`replay_trace`; its outputs must equal the real recorder's settled READ values.
 
 ## Artifacts and reproducing a failure
 
@@ -158,15 +161,22 @@ Rerun one case with its pytest node ID, for example:
 uv run pytest -m acceptance tests/in_game/test_j3_device.py::test_j3_validation_run_with_enable_delayed_17_ticks -v
 ```
 
-Repeatability is checked by running the two acceptance invocations below and comparing normalized
-traces (relative sample index, inputs, outputs, probes; excluding run IDs, absolute ticks, and
-wall-clock metadata). The suite also runs the compiled scalar case twice and compares
-`normalized_trace` directly.
+Repeatability is checked by running two independent acceptance invocations and comparing normalized
+traces (relative sample index, inputs, outputs, probes, applied values; excluding run IDs, absolute
+ticks, and wall-clock metadata). The committed comparator also compares failed-run evidence such as
+the intentional deadline failure. The suite additionally runs the compiled scalar case twice and
+compares `normalized_trace` directly.
 
 ```sh
-uv run pytest -m acceptance tests/in_game -v
-uv run pytest -m acceptance tests/in_game -v
+rm -rf .factorio-test/repeat/inv1 .factorio-test/repeat/inv2
+FCC_FACTORIO_ARTIFACTS=.factorio-test/repeat/inv1 uv run pytest -m acceptance tests/in_game -v
+FCC_FACTORIO_ARTIFACTS=.factorio-test/repeat/inv2 uv run pytest -m acceptance tests/in_game -v
+uv run python -m tools.factorio_test.repeatability \
+    .factorio-test/repeat/inv1 .factorio-test/repeat/inv2 \
+    --output .factorio-test/repeat/repeatability.json
 ```
+
+The comparison command exits nonzero on any case/run-count/trace/failed-evidence difference.
 
 ## Troubleshooting
 
@@ -176,7 +186,8 @@ uv run pytest -m acceptance tests/in_game -v
   `~/.cache/factorio-circuit-compiler/factorio-headless/`. A failed extraction never publishes a
   partial cache entry.
 - **Incomplete run**: inspect `report.json` and `factorio-current.log`. A nonzero engine exit, a
-  failed record status, a missing record, or a trace shorter than `expected_rows` fails the test.
+  failed record status, a missing record, a missing or false `complete` flag in either a passing
+  final record or its trace, or a trace shorter than `expected_rows` fails the test.
 - **Deadline or timeout**: the scenario fails explicitly at its Lua tick deadline; a hung process
   is terminated by the Python wall-clock timeout and its run directory is reported.
 - **J3 mismatch**: compare the trace's dock rows with the frozen model predictions; preserve the
