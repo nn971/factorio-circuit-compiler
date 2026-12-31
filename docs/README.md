@@ -15,6 +15,7 @@ Read the contract documents before changing semantics, lowering, or target-speci
 
 - [Independent blueprint verification](blueprint-verification.md) — checks on serialized artifacts.
 - [In-game acceptance testing](in-game-testing.md) — unattended Factorio 2.1.28 runner, timing convention, and J3 device evidence.
+- [Autonomous worker contract](worker-contract.md) — worker cell, anonymous dispatch, completion Event bus, contents-aware exact remaining-need metering and safe stop/switch limits.
 - [External sampling](external-sampling.md) — observation timing for external Level inputs.
 - [Device simulation](devices.md#closed-loop-simulation) — physical feedback and replay.
 - [Train stop interface](train-stop-interface.md) — station command and status signals.

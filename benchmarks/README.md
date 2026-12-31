@@ -243,3 +243,70 @@ Python supplies the scheduler and workers. The fixed 83- and 31-tick service
 times exercise overlapping jobs and out-of-order completion. They are synthetic.
 With no bonuses or starting intermediates, five fast splitters consume 230 iron
 plates and 113 copper plates over 268 single-craft jobs, leaving one cable.
+
+## Autonomous workers
+
+The worker pool is a tileable physical composition: one periodic worker cell per assembler, a
+shared dispatcher, completion reporters, an additive completion bus and the logistic
+infrastructure (roboports, storage, passive provider, requester and power). Each cell owns its
+recipe identity, exact remaining-work metering and local stop/rearm interlock. The controller and
+its stock policy remain Python; the physical pool exposes `request`, `offer`, `valid`, `accepted`,
+`available`, `finished`, `finished_valid`, `finished_total`, `stock` and `robots`, plus per-cell
+diagnostic ports (`owner`, `completed_i`, `ready_i`, `accepted_i`, `demand_i`, `recipe_i`,
+`enable_i`, `feeder_enable_i`, `working_i`, `remaining_work_i`).
+
+Generate a pool and its public port map:
+
+```bash
+uv run python -m benchmarks.autonomous_mall.pool --workers 2 \
+  --output worker-pool.txt --port-map worker-pool-ports.json
+```
+
+`benchmarks/autonomous_mall/worker_costs.py` reports per-cell, shared and composed physical cost:
+
+```bash
+uv run python -m benchmarks.autonomous_mall.worker_costs --output worker-costs.json
+```
+
+Measured on Factorio 2.1.28 with the committed layout:
+
+| Pool | Workers | Entities | Wires | Relays | Compose adapters | Footprint (tiles) | Area (tiles²) | Build (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| `build_worker_pool` | 1 | 500 | 567 | 163 | 11 | 97.4 × 76.8 | 7,480.32 | 7.471 |
+| `build_worker_pool` | 2 | 1,031 | 1,175 | 392 | 21 | 131.8 × 77.8 | 10,254.04 | 13.286 |
+| `build_worker_pool` | 4 | 2,071 | 2,394 | 846 | 43 | 134.8 × 120.8 | 16,283.84 | 49.721 |
+
+Per cell: 230 entities, 323 wires, 47 relays, 169 implementation combinators, period 8 and
+4.752 s compile. Output phases (state steps): accepted 4, demand 8, enable 6, feeder_enable 9,
+ready 7, recipe 4, remaining_work 4. Device per cell: 11 arithmetic and 11 constant combinators,
+one assembling machine, two bulk inserters, one requester and one passive provider chest. Shared
+components, measured separately per worker count (entities / wires / implementation combinators):
+
+| Workers | Dispatcher | Reporters | Bus |
+| ---: | --- | --- | --- |
+| 1 | 50 / 53 / 32 | 9 / 8 / 4 | 16 / 20 / 10 |
+| 2 | 66 / 72 / 47 | 18 / 16 / 8 | 35 / 44 / 25 |
+| 4 | 121 / 132 / 92 | 40 / 36 / 16 | 64 / 81 / 48 |
+
+The real-engine production acceptance is:
+
+```bash
+uv run pytest -m acceptance tests/in_game/test_autonomous_workers.py -v
+```
+
+It drives the lean five-fast-splitter reference through four offer rounds over two real workers,
+40 logistic robots, requester/passive-provider chests, storage and real assembling machines. The
+measured run executes exactly the reference crafts (`copper-cable` 113, `iron-gear-wheel` 60,
+`electronic-circuit` 75, `transport-belt` 10, `splitter` 5, `fast-splitter` 5), ends with five
+fast splitters and one cable in public stock, leaves no machine, requester, provider or inserter
+inventory unaccounted for, and produces no per-assignment overshoot. The test repeats the run in
+an independent fresh world, compares the public trace prefix and final result, and runs a surplus
+stock trial that stops at target.
+
+Worker capacity is measured separately by
+`tests/in_game/test_worker_pool.py` (single worker batches 1, 2 and 10, recipe switch and rearm;
+two workers overlap and reuse an idle slot) and
+`tests/in_game/test_worker_cadence.py` (a continuously supplied machine versus worker control,
+comparing interior completion intervals and zero-progress gaps). The exact per-craft ingredient
+latch, machine-contents subtraction and `each + 0` remaining-count sum are documented in
+[the worker contract](../docs/worker-contract.md).

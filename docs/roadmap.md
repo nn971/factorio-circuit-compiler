@@ -14,6 +14,9 @@ and economic policy in the application.
 | K2 · Packet capture | Complete | [Independent field timing](grant-protocol.md#capturing-a-packet) and [packet tests](../tests/integration/test_packet_capture.py) |
 | K3 · Periodic state cost | Complete | [Snapshot timing](temporal-alignment.md#periodic-vector-writes) and [component measurements](../benchmarks/README.md#packet-capture) |
 | K4 · Repeated recipients | Complete | [Connected addressed array](../benchmarks/README.md#connected-recipients) and [physical protocol tests](../tests/integration/test_packet_array.py). |
+| L · Autonomous workers | Complete | [Worker contract](worker-contract.md), [pool generator and cost report](../benchmarks/README.md#autonomous-workers), and [production acceptance](../tests/in_game/test_autonomous_workers.py): two real workers, real robots, exact lean five-fast-splitter run, surplus trial and conservation audit. |
+| M · Controller and product-yield ROM | Planned | Compile the controller and its product-yield ROM on the L physical execution contract. |
+| N · Mall optimization | Planned | Optimize footprint, routing, transport and throughput for the tileable worker pool. |
 | H · Further physical optimization | Optional | Reopen when a measured workload justifies the work. |
 
 ### J3 acceptance
@@ -26,14 +29,15 @@ without refitting, and the disabled control leaves both plates untouched. Dock r
 through a fresh Python recorder. See [in-game testing](in-game-testing.md) for the timing
 convention, measured values and reproduction commands.
 
-### Next integration tests
+### Next mall milestones
 
-The [autonomous mall reference](../benchmarks/README.md#autonomous-mall) drives the
-compiled dispatcher with a Python scheduler and two simulated consumers. Compare
-addressed broadcast with anonymous forwarding and grouped dispatch before choosing
-a tileable transport. Measure one-field capture with device readback against two-field
-capture including the cost of local decoding. Validate a single worker's completion,
-cleanup and rearming against J3 before binding it to a live inventory reader.
+L fixes the physical execution contract in [worker-contract.md](worker-contract.md). The
+[autonomous mall reference](../benchmarks/README.md#autonomous-mall) keeps schedule policy in
+Python: the worker pool executes anonymous recipe-craft batches, reports actual completions on
+an additive Event bus, meters exact remaining ingredients against machine contents, and
+rearms independently of provider/network visibility. M compiles the controller and product-yield
+ROM; N optimizes footprint, routing, transport and throughput. Keep those responsibilities out
+of lowering, placement and routing.
 
 ## Established compiler capabilities
 

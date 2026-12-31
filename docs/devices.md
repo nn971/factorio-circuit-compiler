@@ -208,6 +208,24 @@ current-recipe ingredient vector, exposes chest contents, reports working/finish
 completed products to its active-provider chest. Higher-level reservation/promise accounting belongs
 outside the device.
 
+The default v3 device is unchanged. Opt-in construction options support production workers:
+
+- `separate_feed_enable=True` selects the `assembler-v4-split-feed` protocol and adds a GREEN
+  `feeder_enable` input on fixed `signal-D`. The machine `enable` remains `signal-E`.
+  The machine enable no longer gates the requester-to-machine inserter; the new port does.
+- `trash_not_requested=True` serializes the requester chest's entity-level
+  `request_filters.trash_not_requested` setting. The live logistic point reports the setting
+  through the `logistic_sections_meta` probe field.
+- `read_contents=True` enables the assembler's content readback together with its recipe
+  ingredient readback. The sanitized `ingredients` vector is then the per-craft recipe vector
+  plus the machine's actual contents (input, in-craft, output and trash inventories), which
+  lets the worker latch per-craft ingredients and subtract real machine contents from its
+  remaining-need setpoint.
+- `provider_prototype` may select `active-provider-chest` (default),
+  `passive-provider-chest` or `storage-chest`. The production worker pool uses a passive
+  provider so products remain available for requests without the active provider's automatic
+  relocation into storage.
+
 Generate the standalone in-game probes with:
 
 ```bash
