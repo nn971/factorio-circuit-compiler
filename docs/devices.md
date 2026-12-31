@@ -217,6 +217,37 @@ uv run python examples/assembler_device_anchor_probe.py
 
 The second probe exercises the exact-overlap anchor ABI described in `device-anchoring.md`.
 
+### Single-craft recording
+
+Use a fresh, powered, unmoduled probe outside logistic coverage. Leave the recipe
+and two-plate requester setpoint as generated. With enable off, manually place
+exactly two iron plates in the empty requester. Confirm the requester lamp is on
+and the provider is empty. Set the enable constant to E = 1 and leave it high
+until the gear arrives. Use uninterrupted power throughout.
+
+The five constant combinators marked `READ` preserve these observations on their
+green wires. Times are measured at the device docks, starting at tick zero when
+E first equals one. The device's own isolation delays are included.
+
+| Reading | Signal | Expected observation |
+| --- | --- | --- |
+| working_tick | T | First working tick |
+| working_total | W | Number of working ticks |
+| finished_tick | T | Completion pulse tick |
+| finished_total | F | Exactly one completion |
+| provider_contents_tick | T | First tick with a gear in the provider |
+
+Wait two ticks after the final change. Check for one gear and no remaining plates.
+The timestamp circuits sum the times of positive transitions. Interpret each as
+a timestamp only for a single uninterrupted craft with one rise on each channel.
+A missing reading or interrupted craft requires inspection. Rebuild for each run.
+The input setpoint is constant, so connecting a stocked logistic network could
+start additional crafts. This trial isolates assembler and inserter timing.
+
+Record these values and the game version before calibrating the replay fixture in
+`tests/devices/test_assembler_probe.py`. Its current input trace uses synthetic
+timings and validates only the recorder.
+
 ## Closed-loop simulation
 
 Use `simulate_closed_loop` with a compiled controller and an external Python device. The device

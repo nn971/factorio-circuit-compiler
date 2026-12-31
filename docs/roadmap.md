@@ -9,29 +9,31 @@ and economic policy in the application.
 | Milestone | Status | Evidence and next decision |
 | --- | --- | --- |
 | J1–J2 · Physical stepping and device feedback | Complete | [Simulation contract](devices.md#closed-loop-simulation) and [compiled device tests](../tests/integration/test_device_feedback.py) |
-| J3 · In-game device validation | Open | Compare simulated and observed signals from the [assembler probe](../examples/assembler_device_probe.py). |
+| J3 · In-game device validation | Complete | [In-game testing](in-game-testing.md) and [J3 device tests](../tests/in_game/test_j3_device.py): real-engine calibration, held-out delayed-enable validation, disabled control, and recorder replay. |
 | K1 · Arbitration and held grants | Complete | [Four-phase protocol](grant-protocol.md) and [grant tests](../tests/integration/test_grant_protocol.py) |
 | K2 · Packet capture | Complete | [Independent field timing](grant-protocol.md#capturing-a-packet) and [packet tests](../tests/integration/test_packet_capture.py) |
 | K3 · Periodic state cost | Complete | [Snapshot timing](temporal-alignment.md#periodic-vector-writes) and [component measurements](../benchmarks/README.md#packet-capture) |
-| K4 · Repeated recipients | Planned | Measure a connected array against the separate K3 templates. |
+| K4 · Repeated recipients | Complete | [Connected addressed array](../benchmarks/README.md#connected-recipients) and [physical protocol tests](../tests/integration/test_packet_array.py). |
 | H · Further physical optimization | Optional | Reopen when a measured workload justifies the work. |
 
 ### J3 acceptance
 
-Run one known recipe with controlled input stock. Record the request, working signal,
-completion pulse and provider contents by tick. Compare with a replayable device model,
-recording which observations came from Factorio and which timings remain assumptions.
-The earlier D4 in-game probe confirmed recipe selection and ingredient reporting.
-It did not exercise a complete craft.
+Complete. The unattended Factorio 2.1.28 suite records the request, working signal,
+completion pulse, provider dock and five READ outputs by tick for the controlled iron-gear
+trial. Measured calibration readings are frozen in `tests/in_game/j3_measured_timing.json`;
+the model in `tests/in_game/j3_model.py` predicts the held-out 17-tick delayed-enable trial
+without refitting, and the disabled control leaves both plates untouched. Dock rows replay
+through a fresh Python recorder. See [in-game testing](in-game-testing.md) for the timing
+convention, measured values and reproduction commands.
 
-### K4 acceptance
+### Next integration tests
 
-Start with one and two recipients. Verify exclusive ownership, delayed completion,
-empty and repeated packets, release and rearming under independent path delays.
-Include the low interval required to clear all receivers on a shared bus.
-Compare the assembled circuit with standalone templates using the same settings.
-Report shared logic, incremental receiver cost, distribution wiring, relays, footprint,
-period, output phases and compile time. Preserve correctness when adding recipients.
+The [autonomous mall reference](../benchmarks/README.md#autonomous-mall) drives the
+compiled dispatcher with a Python scheduler and two simulated consumers. Compare
+addressed broadcast with anonymous forwarding and grouped dispatch before choosing
+a tileable transport. Measure one-field capture with device readback against two-field
+capture including the cost of local decoding. Validate a single worker's completion,
+cleanup and rearming against J3 before binding it to a live inventory reader.
 
 ## Established compiler capabilities
 

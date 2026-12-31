@@ -81,3 +81,33 @@ def capture_packet(
 
     receipt.set(circuit.constant_signals({_GRANT: 1}) * take, when=take | idle)
     return PacketCapture(tuple(stored), acknowledged)
+
+
+@dataclass(frozen=True, slots=True)
+class PacketDispatch:
+    """One-based held owner, local storage slots, and shared receipt count."""
+
+    owner: Expr
+    recipients: tuple[PacketCapture, ...]
+    acknowledged: Expr
+
+
+def dispatch_packet(
+    circuit: Circuit,
+    request: Expr,
+    ready: Sequence[Expr],
+    fields: Sequence[tuple[SignalsExpr, Expr]],
+) -> PacketDispatch:
+    """Broadcast one packet to the first available slot using a four-phase grant.
+
+    Keep the request high through receipt. Clear request and all valid flags,
+    then wait for both owner and receipt to clear before reuse. Each consumer
+    must withdraw readiness before the next offer and until it has finished.
+    Local receipt records capture only. A stored vector survives release.
+    """
+    owner = hold_grant(circuit, request, first_ready(ready))
+    slots = tuple(capture_packet(circuit, owner == i + 1, fields) for i in range(len(ready)))
+    receipt = slots[0].acknowledged
+    for slot in slots[1:]:
+        receipt = receipt + slot.acknowledged
+    return PacketDispatch(owner, slots, receipt)
