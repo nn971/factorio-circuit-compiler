@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "engine": "Factorio 2.1.28 headless",
+  "case": "J3 clean calibration run, AssemblerDevice probe with iron-gear recipe and two plates",
+  "measured_delay_ticks": {
+    "requester_first_pickup": 3,
+    "pickup_period": 24,
+    "requester_dock_delay": 1,
+    "inserter_delivery_delay": 12,
+    "craft_ticks": 24,
+    "working_dock_delay": 1,
+    "finished_dock_delay": 1,
+    "output_insertion_delay": 13,
+    "provider_dock_delay": 1
+  },
+  "measured_readings": {
+    "working_tick": 40,
+    "working_total": 24,
+    "finished_tick": 64,
+    "finished_total": 1,
+    "provider_contents_tick": 77
+  }
+}

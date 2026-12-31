@@ -9,7 +9,7 @@ and economic policy in the application.
 | Milestone | Status | Evidence and next decision |
 | --- | --- | --- |
 | J1–J2 · Physical stepping and device feedback | Complete | [Simulation contract](devices.md#closed-loop-simulation) and [compiled device tests](../tests/integration/test_device_feedback.py) |
-| J3 · In-game device validation | Open | Run the [single-craft recorder](devices.md#single-craft-recording) and compare dock timings. |
+| J3 · In-game device validation | Complete | [In-game testing](in-game-testing.md) and [J3 device tests](../tests/in_game/test_j3_device.py): real-engine calibration, held-out delayed-enable validation, disabled control, and recorder replay. |
 | K1 · Arbitration and held grants | Complete | [Four-phase protocol](grant-protocol.md) and [grant tests](../tests/integration/test_grant_protocol.py) |
 | K2 · Packet capture | Complete | [Independent field timing](grant-protocol.md#capturing-a-packet) and [packet tests](../tests/integration/test_packet_capture.py) |
 | K3 · Periodic state cost | Complete | [Snapshot timing](temporal-alignment.md#periodic-vector-writes) and [component measurements](../benchmarks/README.md#packet-capture) |
@@ -18,11 +18,13 @@ and economic policy in the application.
 
 ### J3 acceptance
 
-Run one known recipe with controlled input stock. Record the request, working signal,
-completion pulse and provider contents by tick. Compare with a replayable device model,
-recording which observations came from Factorio and which timings remain assumptions.
-The earlier D4 in-game probe confirmed recipe selection and ingredient reporting.
-It did not exercise a complete craft.
+Complete. The unattended Factorio 2.1.28 suite records the request, working signal,
+completion pulse, provider dock and five READ outputs by tick for the controlled iron-gear
+trial. Measured calibration readings are frozen in `tests/in_game/j3_measured_timing.json`;
+the model in `tests/in_game/j3_model.py` predicts the held-out 17-tick delayed-enable trial
+without refitting, and the disabled control leaves both plates untouched. Dock rows replay
+through a fresh Python recorder. See [in-game testing](in-game-testing.md) for the timing
+convention, measured values and reproduction commands.
 
 ### Next integration tests
 

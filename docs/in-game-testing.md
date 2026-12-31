@@ -1,0 +1,183 @@
+# In-game acceptance testing
+
+The real-engine acceptance suite runs the pinned Factorio 2.1.28 headless binary against the
+compiler's generated blueprints and the reusable `AssemblerDevice` probe. It needs no LLM, MCP,
+RCON, interactive client, manual wiring, or network access once Python dependencies are installed.
+
+## Prerequisites and one command
+
+The suite expects exactly this local archive (the `~` is expanded by the launcher; the archive is
+left intact):
+
+```text
+~/factorio/factorio-headless_linux_2.1.28.tar.xz
+```
+
+Run everything from the repository root:
+
+```sh
+uv sync --extra dev
+uv run pytest -m acceptance tests/in_game -v
+```
+
+The explicit `-m acceptance` is required because ordinary `uv run pytest` excludes acceptance
+tests. A missing archive, failed extraction, missing record, incomplete trace, engine timeout, or
+skipped engine test is a failure, never a pass.
+
+The launcher (`tools.factorio_test`) performs these prerequisite checks
+before any case runs:
+
+1. Locate the archive, compute its SHA-256, and extract it safely into a digest-keyed user cache
+   directory under `~/.cache/factorio-circuit-compiler/factorio-headless/`. Archive member paths are
+   validated and Python's `data` extraction filter is used; only a complete extraction with a
+   digest marker is published. The archive is never modified and no download or privilege
+   escalation is attempted.
+2. Validate that `bin/x64/factorio --version` reports exactly `2.1.28` and that `--help` exposes
+   `--test-scenario`, `--test-arg`, `--test-ticks`, `--config`, and `--mod-directory`.
+3. Write a fresh isolated run directory with its own `config.ini`, `mods/`, scenario, logs, output,
+   and unique run ID. `read-data` is the extracted data directory and `write-data` is the run
+   directory; both paths are verified in `factorio-current.log`.
+4. Use a fixed base-game profile: `base` enabled and every other shipped official mod (for example
+   `space-age`, `quality`, `recycler`, and `elevated-rails`) explicitly disabled. The log's loaded
+   mod names and versions are checked; unexpected mods fail the run.
+5. Stage `scenarios/fcc/control.lua` and a scenario-local `fixture.lua` JSON module under the run's
+   write-data tree. Bulk fixtures never travel on the command line. The scenario has a Lua tick
+   deadline and fails explicitly; Python additionally enforces a wall-clock timeout and terminates
+   the child process group.
+
+Scenario discovery is checked first by a trivial fixture in `tests/in_game/conftest.py`. The full
+run records the engine version, archive SHA-256, loaded mods, command, exit status, paths, trace,
+and record.
+
+## Required cases
+
+| Case | Test | Independent check |
+| --- | --- | --- |
+| Scenario discovery | `test_trivial_scenario_is_discovered_and_completes` | Trivial fixture imports, builds, traces, records, and exits cleanly |
+| Intentional failure | `test_intentional_failed_scenario_is_reported` | A deliberately short Lua deadline fails explicitly, exits nonzero, and writes a failed record with diagnostics |
+| Calibration | `test_calibration_direct_and_cascaded_tick_offsets` | Direct tap and one/two arithmetic stages lag observed input by 0/1/2 ticks, including edges and return to zero |
+| Compiled scalar | `test_compiled_scalar_matches_physical_simulator` | `y = x + 1` matches a fresh `PhysicalSimulator` tick by tick; declared phase checked separately; repeatability test runs twice |
+| Vector and color | `test_vector_and_color_exact_maps_and_clear` | Red/green shared identity maps stay separate; 64-lane whole-vector map is exact and clears without stale lanes |
+| Event crossing | `test_event_crossing_sum_into_interval_and_valid` | `SumInto` right-closed intervals: payloads 2+3+5 sum to 10, simultaneous pulse included, next empty interval is payload zero with valid high; raw trace matches `PhysicalSimulator` |
+| J3 device | `tests/in_game/test_j3_device.py` | Real assembler probe, disabled control, and a fresh delayed-enable validation trial |
+
+## Timing convention
+
+The scenario drives input constant combinators in `on_tick` and observes circuit networks in the
+same `on_tick` callback. The fixed convention measured by the calibration case is:
+
+- a write applied at tick `t` becomes visible on the input network at the next observation,
+  tick `t + 1`;
+- a direct tap lags the observed input by 0 ticks;
+- one arithmetic stage lags the observed input by 1 tick;
+- two cascaded stages lag the observed input by 2 ticks.
+
+Trace rows contain both the absolute engine tick and the relative sample index. Row `k` observes the
+write applied at row `k - 1` (rows before the first write observe zero/empty input). For compiled
+cases the trace's observed input rows are fed directly to a fresh `PhysicalSimulator`; every defined
+physical output must match at every tick without adding a second phase adjustment. The compiler's
+declared output phase is applied only when comparing against logical expectations.
+
+Trace rows record full replaced input values, observed red/green networks, and explicit
+`connected` versus missing-connector state. Event payload and `__valid` stay separate. Missing or
+extra live wires, leftover ghosts, ambiguous entity placement, and unpowered consumers fail during
+scenario setup or run.
+
+## Runner self-tests
+
+The routine suite keeps the pure-Python runner tests independent of Factorio:
+
+```sh
+uv run pytest tests/in_game/test_runner_unit.py tests/in_game/test_j3_model_unit.py -v
+```
+
+They cover missing, stale, truncated, duplicated, and out-of-order records; wrong engine
+version/schema; zero exit without completion; Python timeout termination; a one-tick-shifted
+comparison reporting the correct first mismatch; a removed expected wire detected by the
+independent blueprint connectivity verifier; fixture drive validation; safe Lua string encoding;
+archive traversal/symlink rejection; and the frozen J3 model rules.
+
+## J3 device trial
+
+The generated probe (`examples/assembler_device_probe.py`) keeps the iron-gear recipe, two-plate
+requester demand, disabled enable dock, lamps, and the five green READ marker outputs. Each case
+starts fresh and powered, with empty inventories, no logistics coverage, and exactly two iron
+plates inserted into the requester once. The trace records the device docks (`recipe`, `enable`,
+`requester_demand`, `ingredients`, `requester_contents`, `provider_contents`, `working`,
+`finished`), the five green READ outputs, machine recipe/status/crafting progress/products finished,
+requester/provider inventory, and the requester chest's actual logistic request filters.
+
+J3 tick zero is the first observed high `signal-E` at the green enable dock. Relative to that tick,
+the clean calibration trial measured:
+
+| Reading | Frozen value |
+| --- | --- |
+| `working_tick` | 40 |
+| `working_total` | 24 |
+| `finished_tick` | 64 |
+| `finished_total` | 1 |
+| `provider_contents_tick` | 77 |
+
+The measured delays and readings are stored in `tests/in_game/j3_measured_timing.json`. The small
+deterministic model in `tests/in_game/j3_model.py` uses those frozen timing parameters to predict
+requester stock drops, working interval, completion pulse, and provider delivery from input stock,
+enable, and recipe. The disabled control keeps two plates untouched with no work, pulse, or gear.
+The held-out validation trial delays enable by 17 ticks: all transitions and counts stay the same
+relative to the observed enable, and the model is not refitted. Dock rows are also fed into a fresh
+Python recorder from `build_recorder` via `simulate_closed_loop` and `replay_trace`; its outputs
+must equal the real recorder's settled READ values.
+
+## Artifacts and reproducing a failure
+
+The last runs are kept in an ignored directory, one subdirectory per unique run ID:
+
+```text
+.factorio-test/runs/<run-id>/
+    config.ini
+    mods/mod-list.json
+    scenarios/fcc/control.lua
+    scenarios/fcc/fixture.lua
+    factorio-current.log
+    process.stdout.log
+    process.stderr.log
+    script-output/<run-id>.trace.json
+    script-output/<run-id>.record.json
+    report.json
+```
+
+`report.json` includes case, run ID, engine version, archive SHA-256/path, base/tested revisions,
+seed, blueprint SHA-256, fixture path, command, exit code, duration, loaded mods, verified paths,
+record/trace files, row count, and diagnostics. Failure records and the partial trace are preserved;
+route-level comparison failures call `write_mismatch_artifact` to persist the first differing index,
+tick, port, expected/actual values, and neighbouring rows. No saves, archives, engine binaries, or
+generated traces are committed.
+
+Rerun one case with its pytest node ID, for example:
+
+```sh
+uv run pytest -m acceptance tests/in_game/test_j3_device.py::test_j3_validation_run_with_enable_delayed_17_ticks -v
+```
+
+Repeatability is checked by running the two acceptance invocations below and comparing normalized
+traces (relative sample index, inputs, outputs, probes; excluding run IDs, absolute ticks, and
+wall-clock metadata). The suite also runs the compiled scalar case twice and compares
+`normalized_trace` directly.
+
+```sh
+uv run pytest -m acceptance tests/in_game -v
+uv run pytest -m acceptance tests/in_game -v
+```
+
+## Troubleshooting
+
+- **Archive missing or wrong version**: the error names the expected path and exact `2.1.28`
+  requirement. Provide that local archive; no download fallback is attempted.
+- **Cache**: extraction is keyed by archive digest under
+  `~/.cache/factorio-circuit-compiler/factorio-headless/`. A failed extraction never publishes a
+  partial cache entry.
+- **Incomplete run**: inspect `report.json` and `factorio-current.log`. A nonzero engine exit, a
+  failed record status, a missing record, or a trace shorter than `expected_rows` fails the test.
+- **Deadline or timeout**: the scenario fails explicitly at its Lua tick deadline; a hung process
+  is terminated by the Python wall-clock timeout and its run directory is reported.
+- **J3 mismatch**: compare the trace's dock rows with the frozen model predictions; preserve the
+  discrepancy rather than fitting parameters to the failing run.
