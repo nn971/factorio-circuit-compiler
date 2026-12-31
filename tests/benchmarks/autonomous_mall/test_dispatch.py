@@ -76,3 +76,59 @@ def test_five_fast_splitters_through_connected_dispatch():
     assert sorted(completions) == list(range(len(starts)))
     assert completions[0] == 1
     print(f"{len(starts)} jobs settled at tick {tick}")
+
+
+@pytest.mark.acceptance
+def test_worker_pool_layouts_are_generated_and_independently_verified() -> None:
+    from benchmarks.autonomous_mall.pool import build_worker_pool, pool_prototype_specs
+    from factorio_circuit.blueprint.connectivity_verify import verify_blueprint_connectivity
+    from factorio_circuit.blueprint.verify import verify_blueprint_structure
+
+    for count in (1, 2, 4):
+        pool = build_worker_pool(count)
+        specs = pool_prototype_specs()
+        verify_blueprint_structure(pool.blueprint_string, prototype_specs=specs)
+        verify_blueprint_connectivity(pool.blueprint_string, prototype_specs=specs)
+        names = {port.name for port in pool.all_ports}
+        assert {
+            "request",
+            "offer",
+            "valid",
+            "accepted",
+            "available",
+            "finished",
+            "finished_valid",
+            "finished_total",
+            "stock",
+        } <= names
+        assert len(pool.machine_entities) == count
+        assert len(pool.requester_entities) == count
+        assert len(pool.provider_entities) == count
+        assert len(pool.storage_entities) == count
+        # Repeated cells have the same device layout relative to each machine.
+        from tools.factorio_test.blueprints import blueprint_metadata
+
+        entities, _wires = blueprint_metadata(pool.blueprint_string)
+        by_number = {entity.entity_number: entity for entity in entities}
+        relative: list[tuple[tuple[float, float], ...]] = []
+        for index in range(count):
+            machine = by_number[pool.machine_entities[index]]
+            related = [
+                by_number[entity_id]
+                for entity_id in (
+                    pool.requester_entities[index],
+                    pool.provider_entities[index],
+                    pool.input_inserter_entities[index],
+                    pool.output_inserter_entities[index],
+                )
+            ]
+            relative.append(
+                tuple(sorted((entity.x - machine.x, entity.y - machine.y) for entity in related))
+            )
+        assert all(layout == relative[0] for layout in relative)
+        print(
+            f"{count}-worker pool: entities={len(entities)} "
+            f"controller_ports={len(pool.controller_ports)} "
+            f"diagnostic_ports={len(pool.diagnostic_ports)} "
+            f"roboports={1 + len(pool.extra_roboport_entities)}"
+        )
