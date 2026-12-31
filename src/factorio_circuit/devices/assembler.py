@@ -43,6 +43,7 @@ from factorio_circuit.ir.semantic import PayloadShape, TemporalModality
 FACTORIO_BLUEPRINT_VERSION: Final = 562954249306113
 
 ASSEMBLER_ENABLE_SIGNAL: Final = SignalId("virtual", "signal-E")
+ASSEMBLER_FEEDER_ENABLE_SIGNAL: Final = SignalId("virtual", "signal-D")
 ASSEMBLER_WORKING_SIGNAL: Final = SignalId("virtual", "signal-W")
 ASSEMBLER_FINISHED_SIGNAL: Final = SignalId("virtual", "signal-F")
 _EACH: Final = SignalId("virtual", "signal-each")
@@ -52,68 +53,89 @@ GREEN_CONNECTOR: Final = 2
 RED_OUTPUT_CONNECTOR: Final = 3
 GREEN_OUTPUT_CONNECTOR: Final = 4
 
+_BASE_ASSEMBLER_PORT_SPECS = (
+    DevicePortSpec(
+        "recipe",
+        DevicePortDirection.INPUT,
+        PayloadShape.VECTOR,
+        TemporalModality.LEVEL,
+        WireColor.GREEN,
+    ),
+    DevicePortSpec(
+        "enable",
+        DevicePortDirection.INPUT,
+        PayloadShape.SCALAR,
+        TemporalModality.LEVEL,
+        WireColor.GREEN,
+        ASSEMBLER_ENABLE_SIGNAL,
+    ),
+    DevicePortSpec(
+        "requester_demand",
+        DevicePortDirection.INPUT,
+        PayloadShape.VECTOR,
+        TemporalModality.LEVEL,
+        WireColor.GREEN,
+    ),
+    DevicePortSpec(
+        "ingredients",
+        DevicePortDirection.OUTPUT,
+        PayloadShape.VECTOR,
+        TemporalModality.LEVEL,
+        WireColor.RED,
+    ),
+    DevicePortSpec(
+        "requester_contents",
+        DevicePortDirection.OUTPUT,
+        PayloadShape.VECTOR,
+        TemporalModality.LEVEL,
+        WireColor.RED,
+    ),
+    DevicePortSpec(
+        "provider_contents",
+        DevicePortDirection.OUTPUT,
+        PayloadShape.VECTOR,
+        TemporalModality.LEVEL,
+        WireColor.RED,
+    ),
+    DevicePortSpec(
+        "working",
+        DevicePortDirection.OUTPUT,
+        PayloadShape.SCALAR,
+        TemporalModality.LEVEL,
+        WireColor.RED,
+        ASSEMBLER_WORKING_SIGNAL,
+    ),
+    DevicePortSpec(
+        "finished",
+        DevicePortDirection.OUTPUT,
+        PayloadShape.SCALAR,
+        TemporalModality.EVENT,
+        WireColor.RED,
+        ASSEMBLER_FINISHED_SIGNAL,
+    ),
+)
+
 ASSEMBLER_DEVICE_PROTOCOL: Final = DeviceProtocol(
     "assembler-v3",
+    _BASE_ASSEMBLER_PORT_SPECS,
+)
+
+#: Opt-in split-feed protocol. ``enable`` still gates the machine while the new
+#: ``feeder_enable`` port independently gates the requester-to-machine inserter. The default v3
+#: device remains unchanged so existing J3 fixtures and measurement contracts stay frozen.
+ASSEMBLER_DEVICE_PROTOCOL_SPLIT_FEED: Final = DeviceProtocol(
+    "assembler-v4-split-feed",
     (
+        *_BASE_ASSEMBLER_PORT_SPECS[:2],
         DevicePortSpec(
-            "recipe",
-            DevicePortDirection.INPUT,
-            PayloadShape.VECTOR,
-            TemporalModality.LEVEL,
-            WireColor.GREEN,
-        ),
-        DevicePortSpec(
-            "enable",
+            "feeder_enable",
             DevicePortDirection.INPUT,
             PayloadShape.SCALAR,
             TemporalModality.LEVEL,
             WireColor.GREEN,
-            ASSEMBLER_ENABLE_SIGNAL,
+            ASSEMBLER_FEEDER_ENABLE_SIGNAL,
         ),
-        DevicePortSpec(
-            "requester_demand",
-            DevicePortDirection.INPUT,
-            PayloadShape.VECTOR,
-            TemporalModality.LEVEL,
-            WireColor.GREEN,
-        ),
-        DevicePortSpec(
-            "ingredients",
-            DevicePortDirection.OUTPUT,
-            PayloadShape.VECTOR,
-            TemporalModality.LEVEL,
-            WireColor.RED,
-        ),
-        DevicePortSpec(
-            "requester_contents",
-            DevicePortDirection.OUTPUT,
-            PayloadShape.VECTOR,
-            TemporalModality.LEVEL,
-            WireColor.RED,
-        ),
-        DevicePortSpec(
-            "provider_contents",
-            DevicePortDirection.OUTPUT,
-            PayloadShape.VECTOR,
-            TemporalModality.LEVEL,
-            WireColor.RED,
-        ),
-        DevicePortSpec(
-            "working",
-            DevicePortDirection.OUTPUT,
-            PayloadShape.SCALAR,
-            TemporalModality.LEVEL,
-            WireColor.RED,
-            ASSEMBLER_WORKING_SIGNAL,
-        ),
-        DevicePortSpec(
-            "finished",
-            DevicePortDirection.OUTPUT,
-            PayloadShape.SCALAR,
-            TemporalModality.EVENT,
-            WireColor.RED,
-            ASSEMBLER_FINISHED_SIGNAL,
-        ),
+        *_BASE_ASSEMBLER_PORT_SPECS[2:],
     ),
 )
 
@@ -124,6 +146,8 @@ _RECIPE_DOCK: Final = (1, (1.5, 5.5))
 _RECIPE_ISOLATOR: Final = (2, (4.0, 5.5))
 _ENABLE_DOCK: Final = (3, (1.5, 10.5))
 _ENABLE_ISOLATOR: Final = (4, (4.0, 10.5))
+_FEEDER_ENABLE_DOCK: Final = (26, (1.5, 13.5))
+_FEEDER_ENABLE_ISOLATOR: Final = (27, (4.0, 13.5))
 _MACHINE: Final = (5, (8.5, 8.5))
 _RAW_OUTPUT_RELAY: Final = (6, (12.5, 8.5))
 _INGREDIENT_COPY: Final = (7, (14.5, 4.5))
@@ -208,7 +232,11 @@ def _wire(
 
 
 def _assembler_entity(
-    prototype: str, direction: int | None, modules: tuple[str, ...]
+    prototype: str,
+    direction: int | None,
+    modules: tuple[str, ...],
+    *,
+    read_contents: bool = False,
 ) -> dict[str, object]:
     entity: dict[str, object] = {
         "entity_number": _MACHINE[0],
@@ -219,7 +247,7 @@ def _assembler_entity(
             "input_networks": _networks(red=False, green=True),
             "output_networks": _networks(red=True, green=False),
             "set_recipe": True,
-            "read_contents": False,
+            "read_contents": read_contents,
             "read_ingredients": True,
             "read_working": True,
             "working_signal": _signal_json(ASSEMBLER_WORKING_SIGNAL),
@@ -254,25 +282,29 @@ def _assembler_entity(
     return entity
 
 
-def _requester_entity() -> dict[str, object]:
-    return {
+def _requester_entity(*, trash_not_requested: bool = False) -> dict[str, object]:
+    control_behavior: dict[str, object] = {
+        "input_networks": _networks(red=False, green=True),
+        "output_networks": _networks(red=True, green=False),
+        "set_requests": True,
+        "read_contents": True,
+    }
+    entity: dict[str, object] = {
         "entity_number": _REQUESTER[0],
         "name": "requester-chest",
         "position": {"x": _REQUESTER[1][0], "y": _REQUESTER[1][1]},
         "player_description": "ASSEMBLER DEVICE requester chest",
-        "control_behavior": {
-            "input_networks": _networks(red=False, green=True),
-            "output_networks": _networks(red=True, green=False),
-            "set_requests": True,
-            "read_contents": True,
-        },
+        "control_behavior": control_behavior,
     }
+    if trash_not_requested:
+        entity["request_filters"] = {"trash_not_requested": True}
+    return entity
 
 
-def _provider_entity() -> dict[str, object]:
+def _provider_entity(prototype: str = "active-provider-chest") -> dict[str, object]:
     return {
         "entity_number": _PROVIDER[0],
-        "name": "active-provider-chest",
+        "name": prototype,
         "position": {"x": _PROVIDER[1][0], "y": _PROVIDER[1][1]},
         "player_description": "ASSEMBLER DEVICE provider chest",
         "control_behavior": {
@@ -283,7 +315,9 @@ def _provider_entity() -> dict[str, object]:
     }
 
 
-def _input_inserter_entity() -> dict[str, object]:
+def _input_inserter_entity(
+    enable_signal: SignalId = ASSEMBLER_ENABLE_SIGNAL,
+) -> dict[str, object]:
     return {
         "entity_number": _INPUT_INSERTER[0],
         "name": "bulk-inserter",
@@ -296,7 +330,7 @@ def _input_inserter_entity() -> dict[str, object]:
             "output_networks": _networks(red=False, green=False),
             "circuit_enabled": True,
             "circuit_condition": {
-                "first_signal": _signal_json(ASSEMBLER_ENABLE_SIGNAL),
+                "first_signal": _signal_json(enable_signal),
                 "first_signal_networks": _networks(red=False, green=True),
                 "constant": 0,
                 "comparator": ">",
@@ -324,6 +358,10 @@ class AssemblerDevice:
     direction: int | None = None
     modules: tuple[str, ...] = ()
     label: str = "AssemblerDevice v3"
+    separate_feed_enable: bool = False
+    trash_not_requested: bool = False
+    read_contents: bool = False
+    provider_prototype: str = "active-provider-chest"
 
     def __post_init__(self) -> None:
         if not self.prototype:
@@ -336,9 +374,20 @@ class AssemblerDevice:
             raise ValueError("assembler module names must be non-empty")
         if not self.label:
             raise ValueError("assembler device label must be non-empty")
+        if self.provider_prototype not in {
+            "active-provider-chest",
+            "passive-provider-chest",
+            "storage-chest",
+        }:
+            raise ValueError(
+                "assembler provider prototype must be active-provider-chest, "
+                "passive-provider-chest or storage-chest"
+            )
 
     @property
     def protocol(self) -> DeviceProtocol:
+        if self.separate_feed_enable:
+            return ASSEMBLER_DEVICE_PROTOCOL_SPLIT_FEED
         return ASSEMBLER_DEVICE_PROTOCOL
 
     def build(self) -> ExternalDeviceBlueprint:
@@ -361,7 +410,12 @@ class AssemblerDevice:
                 input_wire=WireColor.GREEN,
                 description="ASSEMBLER DEVICE isolate enable input",
             ),
-            _assembler_entity(self.prototype, self.direction, self.modules),
+            _assembler_entity(
+                self.prototype,
+                self.direction,
+                self.modules,
+                read_contents=self.read_contents,
+            ),
             _dock(*_RAW_OUTPUT_RELAY, "ASSEMBLER DEVICE raw ingredient/status output relay"),
             _arithmetic(
                 *_INGREDIENT_COPY,
@@ -407,10 +461,14 @@ class AssemblerDevice:
                 description="ASSEMBLER DEVICE extract finished event",
             ),
             _dock(*_FINISHED_DOCK, "ASSEMBLER PORT finished — OUTPUT signal-F Event; RED"),
-            _requester_entity(),
-            _input_inserter_entity(),
+            _requester_entity(trash_not_requested=self.trash_not_requested),
+            _input_inserter_entity(
+                ASSEMBLER_FEEDER_ENABLE_SIGNAL
+                if self.separate_feed_enable
+                else ASSEMBLER_ENABLE_SIGNAL
+            ),
             _output_inserter_entity(),
-            _provider_entity(),
+            _provider_entity(self.provider_prototype),
             _dock(
                 *_REQUESTER_DEMAND_DOCK,
                 "ASSEMBLER PORT requester_demand — INPUT Level vector; GREEN",
@@ -448,6 +506,23 @@ class AssemblerDevice:
                 "ASSEMBLER PORT provider_contents — OUTPUT Level vector; RED",
             ),
         ]
+        if self.separate_feed_enable:
+            entities.extend(
+                [
+                    _dock(
+                        *_FEEDER_ENABLE_DOCK,
+                        "ASSEMBLER PORT feeder_enable — INPUT signal-D Level; GREEN",
+                    ),
+                    _arithmetic(
+                        *_FEEDER_ENABLE_ISOLATOR,
+                        first=ASSEMBLER_FEEDER_ENABLE_SIGNAL,
+                        multiplier=1,
+                        output=ASSEMBLER_FEEDER_ENABLE_SIGNAL,
+                        input_wire=WireColor.GREEN,
+                        description="ASSEMBLER DEVICE isolate feeder enable input",
+                    ),
+                ]
+            )
 
         wires = [
             # Isolated GREEN commands. Recipe/enable merge only at the machine;
@@ -464,12 +539,6 @@ class AssemblerDevice:
                 _ENABLE_ISOLATOR[0],
                 GREEN_OUTPUT_CONNECTOR,
                 _MACHINE[0],
-                GREEN_CONNECTOR,
-            ),
-            _wire(
-                _ENABLE_ISOLATOR[0],
-                GREEN_OUTPUT_CONNECTOR,
-                _INPUT_INSERTER[0],
                 GREEN_CONNECTOR,
             ),
             # Requester setpoint is its own GREEN command network; requester inventory
@@ -581,6 +650,32 @@ class AssemblerDevice:
                 RED_CONNECTOR,
             ),
         ]
+        if self.separate_feed_enable:
+            wires.extend(
+                [
+                    _wire(
+                        _FEEDER_ENABLE_DOCK[0],
+                        GREEN_CONNECTOR,
+                        _FEEDER_ENABLE_ISOLATOR[0],
+                        GREEN_CONNECTOR,
+                    ),
+                    _wire(
+                        _FEEDER_ENABLE_ISOLATOR[0],
+                        GREEN_OUTPUT_CONNECTOR,
+                        _INPUT_INSERTER[0],
+                        GREEN_CONNECTOR,
+                    ),
+                ]
+            )
+        else:
+            wires.append(
+                _wire(
+                    _ENABLE_ISOLATOR[0],
+                    GREEN_OUTPUT_CONNECTOR,
+                    _INPUT_INSERTER[0],
+                    GREEN_CONNECTOR,
+                )
+            )
 
         blueprint: Blueprint = {
             "item": "blueprint",
@@ -597,6 +692,12 @@ class AssemblerDevice:
             ),
             "enable": DeviceEndpoint(
                 _ENABLE_DOCK[0], GREEN_CONNECTOR, WireColor.GREEN, _ENABLE_DOCK[1]
+            ),
+            "feeder_enable": DeviceEndpoint(
+                _FEEDER_ENABLE_DOCK[0],
+                GREEN_CONNECTOR,
+                WireColor.GREEN,
+                _FEEDER_ENABLE_DOCK[1],
             ),
             "requester_demand": DeviceEndpoint(
                 _REQUESTER_DEMAND_DOCK[0],

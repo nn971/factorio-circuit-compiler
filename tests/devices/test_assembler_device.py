@@ -240,3 +240,47 @@ def test_assembler_supports_explicit_module_loadout() -> None:
 def test_assembler_rejects_invalid_direction() -> None:
     with pytest.raises(ValueError, match="assembler direction"):
         AssemblerDevice(direction=3)
+
+
+def test_split_feed_passive_provider_and_trash_are_opt_in() -> None:
+    default = AssemblerDevice().build()
+    assert default.protocol.name == "assembler-v3"
+    assert "feeder_enable" not in default.ports
+
+    split = AssemblerDevice(
+        separate_feed_enable=True,
+        trash_not_requested=True,
+        read_contents=True,
+        provider_prototype="passive-provider-chest",
+    ).build()
+    assert split.protocol.name == "assembler-v4-split-feed"
+    assert [port.name for port in split.protocol.ports] == [
+        "recipe",
+        "enable",
+        "feeder_enable",
+        "requester_demand",
+        "ingredients",
+        "requester_contents",
+        "provider_contents",
+        "working",
+        "finished",
+    ]
+    entities = _entities(split)
+    machine = _one(entities, "assembling-machine-3")
+    feeder = _described(entities, "requester -> assembler feeder")[0]
+    requester = _one(entities, "requester-chest")
+    provider = _one(entities, "passive-provider-chest")
+    behavior = machine["control_behavior"]
+    assert isinstance(behavior, dict)
+    assert behavior["circuit_condition"]["first_signal"]["name"] == "signal-E"
+    assert behavior["read_contents"] is True
+    assert behavior["read_ingredients"] is True
+    feeder_behavior = feeder["control_behavior"]
+    assert isinstance(feeder_behavior, dict)
+    assert feeder_behavior["circuit_condition"]["first_signal"]["name"] == "signal-D"
+    requester_behavior = requester["control_behavior"]
+    assert isinstance(requester_behavior, dict)
+    assert requester_behavior["set_requests"] is True
+    assert requester["request_filters"] == {"trash_not_requested": True}
+    assert provider["name"] == "passive-provider-chest"
+    assert "request_filters" not in _one(_entities(default), "requester-chest")

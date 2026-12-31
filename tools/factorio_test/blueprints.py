@@ -204,6 +204,11 @@ def make_fixture(
     build_position: tuple[float, float] = (0.0, 0.0),
     probes: Sequence[Mapping[str, object]] = (),
     actions: Sequence[Mapping[str, object]] = (),
+    research: Sequence[str] = (),
+    rounds: Sequence[Sequence[Mapping[str, int]]] = (),
+    early_finish: bool = False,
+    round_settle_ticks: int = 0,
+    worker_count: int = 0,
 ) -> Fixture:
     entities, wires = blueprint_metadata(blueprint)
     total_rows = record_rows if record_rows is not None else len(schedule) + 1
@@ -245,6 +250,11 @@ def make_fixture(
             )
             for action in actions
         ),
+        research=tuple(research),
+        rounds=tuple(tuple(dict(offer) for offer in round_offers) for round_offers in rounds),
+        early_finish=early_finish,
+        round_settle_ticks=round_settle_ticks,
+        worker_count=worker_count,
     )
     return fixture
 

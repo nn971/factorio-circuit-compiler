@@ -278,7 +278,7 @@ def run_fixture(
             run_id=fixture.run_id,
             expected_case=fixture.case,
             expected_engine_version=resolved_engine.version,
-            expected_rows=fixture.record_rows,
+            expected_rows=None if fixture.early_finish else fixture.record_rows,
             minimum_mtime=launched_at - 1.0,
         )
     except Exception as exc:

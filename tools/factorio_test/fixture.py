@@ -184,6 +184,11 @@ class Fixture:
     build_position: tuple[float, float] = (0.0, 0.0)
     probes: tuple[ProbeSpec, ...] = ()
     actions: tuple[FixtureAction, ...] = ()
+    research: tuple[str, ...] = ()
+    rounds: tuple[tuple[Mapping[str, int], ...], ...] = ()
+    early_finish: bool = False
+    round_settle_ticks: int = 0
+    worker_count: int = 0
 
     def input_ports(self) -> tuple[PortBinding, ...]:
         return tuple(port for port in self.ports if port.direction == "input")
@@ -215,6 +220,11 @@ class Fixture:
             "build_position": {"x": self.build_position[0], "y": self.build_position[1]},
             "probes": [probe.to_json() for probe in self.probes],
             "actions": [action.to_json() for action in self.actions],
+            "research": list(self.research),
+            "rounds": [[dict(offer) for offer in round_offers] for round_offers in self.rounds],
+            "early_finish": self.early_finish,
+            "round_settle_ticks": self.round_settle_ticks,
+            "worker_count": self.worker_count,
         }
 
     @classmethod
@@ -269,6 +279,20 @@ class Fixture:
                 )
                 for action in cast(Sequence[Mapping[str, object]], raw.get("actions", ()))
             ),
+            research=tuple(str(name) for name in cast(Sequence[object], raw.get("research", ()))),
+            rounds=tuple(
+                tuple(
+                    {
+                        str(key): int(cast(int, count))
+                        for key, count in cast(Mapping[str, object], offer).items()
+                    }
+                    for offer in cast(Sequence[object], round_offers)
+                )
+                for round_offers in cast(Sequence[object], raw.get("rounds", ()))
+            ),
+            early_finish=bool(raw.get("early_finish", False)),
+            round_settle_ticks=int(cast(int, raw.get("round_settle_ticks", 0))),
+            worker_count=int(cast(int, raw.get("worker_count", 0))),
         )
 
 
@@ -316,6 +340,48 @@ def validate_fixture(fixture: Fixture) -> None:
             raise ValueError(f"action references missing entity {action.entity}")
         if action.tick_index < 0 or action.tick_index >= fixture.record_rows:
             raise ValueError(f"action tick index {action.tick_index} is outside the trace")
+    if len(set(fixture.research)) != len(fixture.research):
+        raise ValueError("fixture research technologies must be unique")
+    if any(not name for name in fixture.research):
+        raise ValueError("fixture research technology names must be non-empty")
+    if fixture.round_settle_ticks < 0:
+        raise ValueError("fixture round_settle_ticks must be non-negative")
+    if fixture.worker_count < 0:
+        raise ValueError("fixture worker_count must be non-negative")
+    if fixture.rounds:
+        if fixture.worker_count <= 0:
+            raise ValueError("round scripts require worker_count > 0")
+        if fixture.driven_ports:
+            raise ValueError("round scripts drive request/offer/valid themselves")
+        for name in ("request", "offer", "valid"):
+            try:
+                port = fixture.port(name)
+            except ValueError as exc:
+                raise ValueError(f"round script requires port {name!r}") from exc
+            if port.direction != "input":
+                raise ValueError(f"round script port {name!r} must be an input")
+        for name in ("accepted", "available"):
+            try:
+                port = fixture.port(name)
+            except ValueError as exc:
+                raise ValueError(f"round script requires port {name!r}") from exc
+            if port.direction != "output":
+                raise ValueError(f"round script port {name!r} must be an output")
+        for round_index, round_offers in enumerate(fixture.rounds):
+            if len(round_offers) > fixture.worker_count:
+                raise ValueError(f"round {round_index} has more offers than worker_count")
+            for offer_index, offer in enumerate(round_offers):
+                if not offer:
+                    raise ValueError(f"round {round_index} offer {offer_index} must be non-empty")
+                for key, count in offer.items():
+                    parse_signal_key(key)
+                    if type(count) is not int or count <= 0:
+                        raise ValueError(
+                            f"round {round_index} offer {offer_index} count for {key!r} "
+                            "must be a positive integer"
+                        )
+    if fixture.early_finish and not fixture.rounds:
+        raise ValueError("early_finish requires a round script")
 
 
 def _validate_drive_value(port: PortBinding, value: object, row_index: int) -> None:

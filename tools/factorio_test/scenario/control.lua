@@ -34,6 +34,13 @@ local function record_filename()
   return fixture.run_id .. ".record.json"
 end
 
+local function expected_row_count(complete)
+  if fixture.early_finish and complete then
+    return #state.rows
+  end
+  return fixture.record_rows
+end
+
 local function write_trace(complete, diagnostics)
   local trace = {
     schema = fixture.schema,
@@ -41,7 +48,7 @@ local function write_trace(complete, diagnostics)
     run_id = fixture.run_id,
     engine_version = fixture.engine_version,
     complete = complete,
-    expected_rows = fixture.record_rows,
+    expected_rows = expected_row_count(complete),
     diagnostics = diagnostics or {},
     rows = state.rows,
   }
@@ -64,7 +71,7 @@ local function write_record(status, diagnostics, complete)
     run_id = fixture.run_id,
     engine_version = fixture.engine_version,
     status = status,
-    expected_rows = fixture.record_rows,
+    expected_rows = expected_row_count(complete),
     observed_rows = #state.rows,
     diagnostics = diagnostics or {},
     trace_file = trace_filename(),
@@ -393,11 +400,15 @@ local function place_power(ghost_infos, occupied)
   end
   local remaining_count = #ghost_infos
   local supply_radius = 8.5
+  local blocked_sites = {}
   local function covers(entity_info, cx, cy)
     return math.abs(entity_info.x - cx) <= supply_radius
       and math.abs(entity_info.y - cy) <= supply_radius
   end
   local function free_at(cx, cy, half)
+    if blocked_sites[string.format("%.2f:%.2f", cx, cy)] then
+      return false
+    end
     if overlaps_any(cx, cy, half + 0.3, occupied) then
       return false
     end
@@ -430,7 +441,7 @@ local function place_power(ghost_infos, occupied)
   local guard = 0
   while remaining_count > 0 do
     guard = guard + 1
-    if guard > #ghost_infos + 20 then
+    if guard > #ghost_infos + 120 then
       return false, "power placement greedy guard exceeded"
     end
     local best = nil
@@ -471,8 +482,8 @@ local function place_power(ghost_infos, occupied)
     table.insert(occupied, box_of(entity_info(substation)))
     local eie = nil
     local offsets = {}
-    for dx = -7, 7, 0.5 do
-      for dy = -7, 7, 0.5 do
+    for dx = -16, 16, 0.5 do
+      for dy = -16, 16, 0.5 do
         table.insert(offsets, { dx = dx, dy = dy })
       end
     end
@@ -496,15 +507,23 @@ local function place_power(ghost_infos, occupied)
       end
     end
     if not eie then
-      return false, "no free electric-energy-interface placement near substation"
-    end
-    state.power_units[eie.unit_number] = true
-    table.insert(state.power_entities, eie)
-    table.insert(occupied, box_of(entity_info(eie)))
-    for i, info in ipairs(ghost_infos) do
-      if remaining[i] and covers(info, best.x, best.y) then
-        remaining[i] = false
-        remaining_count = remaining_count - 1
+      -- This site is too dense for an adjacent power source. Try another candidate
+      -- substation instead of failing the whole blueprint.
+      local unit_number = substation.unit_number
+      substation.destroy()
+      state.power_units[unit_number] = nil
+      table.remove(state.power_entities)
+      table.remove(occupied)
+      blocked_sites[string.format("%.2f:%.2f", best.x, best.y)] = true
+    else
+      state.power_units[eie.unit_number] = true
+      table.insert(state.power_entities, eie)
+      table.insert(occupied, box_of(entity_info(eie)))
+      for i, info in ipairs(ghost_infos) do
+        if remaining[i] and covers(info, best.x, best.y) then
+          remaining[i] = false
+          remaining_count = remaining_count - 1
+        end
       end
     end
   end
@@ -626,6 +645,108 @@ local function read_probe(spec)
         end
       else
         result.fields[field] = "<error>"
+      end
+    elseif field == "ground_items" then
+      local counts = {}
+      for _, entity in ipairs(surface.find_entities_filtered({ name = "item-on-ground" })) do
+        local ok_stack, stack = pcall(function()
+          return entity.stack
+        end)
+        if ok_stack and stack then
+          local ok_valid, valid = pcall(function()
+            return stack.valid
+          end)
+          if ok_valid and valid then
+            local ok_name, name = pcall(function()
+              return stack.name
+            end)
+            local ok_count, count = pcall(function()
+              return stack.count
+            end)
+            if ok_name and ok_count and name and count and count > 0 then
+              counts[name] = (counts[name] or 0) + count
+            end
+          end
+        end
+      end
+      result.fields[field] = counts
+    elseif field == "logistic_robot_cargo" then
+      local counts = {}
+      for _, robot in ipairs(surface.find_entities_filtered({
+        name = { "logistic-robot", "construction-robot" },
+      })) do
+        local ok_stack, stack = pcall(function()
+          return robot.held_stack
+        end)
+        if ok_stack and stack then
+          local ok_valid, valid = pcall(function()
+            return stack.valid
+          end)
+          if ok_valid and valid then
+            local ok_name, name = pcall(function()
+              return stack.name
+            end)
+            local ok_count, count = pcall(function()
+              return stack.count
+            end)
+            if ok_name and ok_count and name and count and count > 0 then
+              counts[name] = (counts[name] or 0) + count
+            end
+          end
+        end
+      end
+      result.fields[field] = counts
+    elseif field == "held_stack" then
+      local ok, stack = pcall(function()
+        return entity.held_stack
+      end)
+      if ok and stack then
+        local ok_valid, valid = pcall(function()
+          return stack.valid
+        end)
+        if ok_valid and valid then
+          local ok_read, name = pcall(function()
+            return stack.name
+          end)
+          local ok_count, count = pcall(function()
+            return stack.count
+          end)
+          if ok_read and ok_count and name and count and count > 0 then
+            result.fields[field] = { name = name, count = count }
+          else
+            result.fields[field] = {}
+          end
+        else
+          result.fields[field] = {}
+        end
+      else
+        result.fields[field] = "<unavailable>"
+      end
+    elseif field == "logistic_sections_meta" then
+      local ok, points = pcall(function()
+        return entity.get_logistic_point()
+      end)
+      local point = nil
+      if ok and points then
+        if type(points) == "table" then
+          point = points[1]
+        else
+          point = points
+        end
+      end
+      if point then
+        local ok_trash, trash = pcall(function()
+          return point.trash_not_requested
+        end)
+        local ok_buffers, buffers = pcall(function()
+          return point.request_from_buffers
+        end)
+        result.fields[field] = {
+          trash_not_requested = ok_trash and trash == true or false,
+          request_from_buffers = ok_buffers and buffers == true or false,
+        }
+      else
+        result.fields[field] = "<unavailable>"
       end
     elseif field == "logistic_sections" then
       local ok, sections = pcall(function()
@@ -821,6 +942,14 @@ local function record_row(tick_index, tick)
     outputs = outputs,
     probes = collect_probes(),
   }
+  if #(state.rounds or {}) > 0 then
+    row.sequence = {
+      round = state.round_index,
+      offer = state.offer_index,
+      phase = state.phase,
+      round_complete = false,
+    }
+  end
   table.insert(state.rows, row)
   return row
 end
@@ -835,6 +964,150 @@ local function finish_success()
   write_trace(true, diagnostics)
   write_record("passed", diagnostics, true)
   script.finish_test(true)
+end
+
+local function observed_scalar(row, name)
+  local port = state.ports[name]
+  if not port then
+    return 0
+  end
+  local observation = row.outputs[name]
+  if not observation or not port.signal then
+    return 0
+  end
+  for _, entry in ipairs(observation.signals or {}) do
+    if entry.type == port.signal.kind and entry.name == port.signal.name then
+      return entry.count
+    end
+  end
+  return 0
+end
+
+local function observed_lane(row, port_name, kind, name)
+  local observation = row.outputs[port_name]
+  if not observation then
+    return nil
+  end
+  for _, entry in ipairs(observation.signals or {}) do
+    if entry.type == kind and entry.name == name then
+      return entry.count
+    end
+  end
+  return 0
+end
+
+local function observed_stock_signature(row)
+  local port = state.ports["stock"]
+  if not port then
+    return "no-stock-port"
+  end
+  local observation = row.outputs["stock"]
+  local parts = {}
+  for _, entry in ipairs((observation and observation.signals) or {}) do
+    table.insert(parts, entry.type .. ":" .. entry.name .. ":" .. tostring(entry.count))
+  end
+  table.sort(parts)
+  return table.concat(parts, ",")
+end
+
+local function drive_script_ports(request, valid, offer)
+  local values = { request = request, valid = valid, offer = offer }
+  local applied = {}
+  for _, name in ipairs({ "request", "offer", "valid" }) do
+    local port = state.ports[name]
+    if not port then
+      error("round script requires port " .. name)
+    end
+    local value = values[name]
+    if value == nil then
+      value = port.signal and 0 or {}
+    end
+    set_input_value(port, value)
+    if port.signal then
+      applied[name] = value
+    else
+      local copy = {}
+      for key, count in pairs(value) do
+        copy[key] = count
+      end
+      applied[name] = copy
+    end
+  end
+  return applied
+end
+
+local function update_offer_script(row)
+  if #(state.rounds or {}) == 0 then
+    return nil
+  end
+  local accepted = observed_scalar(row, "accepted")
+  local available = observed_scalar(row, "available")
+  local finished_valid = state.ports["finished_valid"] and observed_scalar(row, "finished_valid") or 0
+  local stock_signature = observed_stock_signature(row)
+  local stock_ok = (state.ports["stock"] == nil) or (state.stock_signature == stock_signature)
+  state.stock_signature = stock_signature
+  local robots_ok = true
+  if state.ports["robots"] then
+    local available_logistic = observed_lane(row, "robots", "virtual", "signal-A")
+    local total_logistic = observed_lane(row, "robots", "virtual", "signal-B")
+    robots_ok = total_logistic ~= nil
+      and total_logistic > 0
+      and available_logistic == total_logistic
+  end
+  local quiescent = available == state.worker_count
+    and accepted == 0
+    and finished_valid == 0
+    and stock_ok
+    and robots_ok
+  local applied = {}
+  if state.phase == "wait_initial" or state.phase == "round_wait" then
+    applied = drive_script_ports(0, 0, {})
+    if quiescent then
+      state.quiet_ticks = state.quiet_ticks + 1
+      if state.quiet_ticks > state.round_settle_ticks then
+        state.quiet_ticks = 0
+        if state.phase == "round_wait" then
+          row.sequence = row.sequence or {}
+          row.sequence.round_complete = true
+          state.round_index = state.round_index + 1
+          state.offer_index = 0
+        end
+        if state.round_index > #state.rounds then
+          state.script_done = true
+          row.applied = applied
+          finish_success()
+          return applied
+        end
+        state.phase = "offer_present"
+      end
+    else
+      state.quiet_ticks = 0
+    end
+  elseif state.phase == "offer_present" then
+    local offers = state.rounds[state.round_index]
+    state.offer_index = state.offer_index + 1
+    state.phase = "offer_accept"
+    applied = drive_script_ports(1, 1, offers[state.offer_index])
+  elseif state.phase == "offer_accept" then
+    local offer = state.rounds[state.round_index][state.offer_index]
+    applied = drive_script_ports(1, 1, offer)
+    if accepted >= 1 then
+      state.phase = "offer_release"
+      applied = drive_script_ports(0, 0, {})
+    end
+  elseif state.phase == "offer_release" then
+    applied = drive_script_ports(0, 0, {})
+    if accepted == 0 and available <= state.worker_count - state.offer_index then
+      local offers = state.rounds[state.round_index]
+      if state.offer_index < #offers then
+        state.phase = "offer_present"
+      else
+        state.phase = "round_wait"
+        state.quiet_ticks = 0
+      end
+    end
+  end
+  return applied
 end
 
 local function on_trace_tick(event)
@@ -862,8 +1135,21 @@ local function on_trace_tick(event)
     return
   end
   row.applied = apply_drive(tick_index)
+  if #(state.rounds or {}) > 0 then
+    local applied = update_offer_script(row)
+    if applied ~= nil then
+      row.applied = applied
+    end
+    if state.finished then
+      return
+    end
+  end
   if tick_index == state.record_rows - 1 then
-    finish_success()
+    if #(state.rounds or {}) > 0 then
+      fail("round script did not finish within the configured record_rows budget")
+    else
+      finish_success()
+    end
     return
   end
 end
@@ -875,6 +1161,13 @@ local function setup()
     player = game.get_player(1)
     if not player then
       error("test player is unavailable")
+    end
+    for _, technology_name in ipairs(fixture.research or {}) do
+      local technology = player.force.technologies[technology_name]
+      if not technology then
+        error("unknown research technology " .. tostring(technology_name))
+      end
+      technology.researched = true
     end
     player.teleport({ x = 0, y = -500 }, surface)
     -- Generate enough chunks around the expected blueprint and power harness.
@@ -899,6 +1192,36 @@ local function setup()
       if entity ~= player.character then
         entity.destroy()
       end
+    end
+    -- Large blueprints may extend over water in the deterministic test world. Clear only water
+    -- tiles inside the declared footprint so placement stays deterministic and unobstructed.
+    local footprint_min_x, footprint_max_x = math.huge, -math.huge
+    local footprint_min_y, footprint_max_y = math.huge, -math.huge
+    for _, item in ipairs(fixture.entities) do
+      local px = item.position.x + fixture.build_position.x
+      local py = item.position.y + fixture.build_position.y
+      footprint_min_x = math.min(footprint_min_x, px)
+      footprint_max_x = math.max(footprint_max_x, px)
+      footprint_min_y = math.min(footprint_min_y, py)
+      footprint_max_y = math.max(footprint_max_y, py)
+    end
+    local half_span_x = (footprint_max_x - footprint_min_x) / 2
+    local half_span_y = (footprint_max_y - footprint_min_y) / 2
+    local world_min_x = math.floor(fixture.build_position.x - half_span_x) - 5
+    local world_max_x = math.ceil(fixture.build_position.x + half_span_x) + 5
+    local world_min_y = math.floor(fixture.build_position.y - half_span_y) - 5
+    local world_max_y = math.ceil(fixture.build_position.y + half_span_y) + 5
+    local dry_tiles = {}
+    for y = world_min_y, world_max_y do
+      for x = world_min_x, world_max_x do
+        local tile = surface.get_tile(x, y)
+        if tile.name ~= "grass-1" then
+          table.insert(dry_tiles, { name = "grass-1", position = { x = x, y = y } })
+        end
+      end
+    end
+    if #dry_tiles > 0 then
+      surface.set_tiles(dry_tiles)
     end
     local stack = player.cursor_stack
     stack.set_stack({ name = "blueprint" })
@@ -965,7 +1288,65 @@ local function setup()
     })
     stack.clear()
     if #ghosts ~= #fixture.entities then
-      error(string.format("build_blueprint returned %d ghosts, expected %d", #ghosts, #fixture.entities))
+      local diagnostic_infos = {}
+      for _, ghost in ipairs(ghosts) do
+        table.insert(diagnostic_infos, entity_info(ghost))
+      end
+      local function find_delta(name)
+        for _, exp in ipairs(expected) do
+          if exp.name == name then
+            for _, g in ipairs(diagnostic_infos) do
+              if g.name == name and g.direction == exp.direction then
+                return { dx = g.x - exp.x, dy = g.y - exp.y }
+              end
+            end
+          end
+        end
+        return nil
+      end
+      local delta = nil
+      local anchor = "?"
+      for _, name in ipairs({
+        "assembling-machine-3",
+        "requester-chest",
+        "active-provider-chest",
+        "storage-chest",
+        "roboport",
+        "substation",
+        "electric-energy-interface",
+      }) do
+        delta = find_delta(name)
+        if delta then
+          anchor = name
+          break
+        end
+      end
+      local missing = {}
+      if delta then
+        local lookup = {}
+        for _, g in ipairs(diagnostic_infos) do
+          lookup[string.format("%.3f:%.3f:%s", g.x, g.y, g.name)] = true
+        end
+        for _, exp in ipairs(expected) do
+          local key = string.format("%.3f:%.3f:%s", exp.x + delta.dx, exp.y + delta.dy, exp.name)
+          if not lookup[key] then
+            table.insert(missing, { exp.name, exp.x + delta.dx, exp.y + delta.dy })
+          end
+        end
+      end
+      local parts = {}
+      for i = 1, math.min(#missing, 12) do
+        table.insert(parts, string.format("%s@(%.1f,%.1f)", missing[i][1], missing[i][2], missing[i][3]))
+      end
+      error(string.format(
+        "build_blueprint returned %d ghosts, expected %d; anchor=%s delta=(%.1f,%.1f) missing=%s",
+        #ghosts,
+        #fixture.entities,
+        anchor,
+        delta and delta.dx or 0,
+        delta and delta.dy or 0,
+        table.concat(parts, ", ")
+      ))
     end
     local ghost_infos = {}
     local occupied = {}
@@ -984,9 +1365,33 @@ local function setup()
     if not power_ok then
       error(power_error or "power placement failed")
     end
-    for _, ghost in ipairs(ghosts) do
+    local expected_for_ghost = {}
+    for i, ghost_index in ipairs(ghost_match.mapped) do
+      expected_for_ghost[ghost_index] = expected[i]
+    end
+    for ghoust_index, ghost in ipairs(ghosts) do
       if not ghost.valid then
-        error("ghost became invalid before revive")
+        local exp = expected_for_ghost[ghoust_index]
+        local info = ghost_infos[ghoust_index]
+        local tile_name = "?"
+        if info then
+          local ok_tile, tile = pcall(function()
+            return surface.get_tile(math.floor(info.x), math.floor(info.y))
+          end)
+          if ok_tile and tile then
+            tile_name = tile.name
+          end
+        end
+        error(string.format(
+          "ghost became invalid before revive: index=%d entity=%s@(%.1f,%.1f) actual=(%.1f,%.1f) tile=%s",
+          ghoust_index,
+          exp and exp.name or "?",
+          exp and exp.x or 0,
+          exp and exp.y or 0,
+          info and info.x or 0,
+          info and info.y or 0,
+          tile_name
+        ))
       end
       ghost.revive()
     end
@@ -1048,5 +1453,14 @@ script.on_init(function()
   end
   state.deadline = fixture.deadline_ticks
   state.record_rows = fixture.record_rows
+  state.rounds = fixture.rounds or {}
+  state.round_settle_ticks = fixture.round_settle_ticks or 0
+  state.worker_count = fixture.worker_count or 0
+  state.round_index = 1
+  state.offer_index = 0
+  state.phase = (#state.rounds > 0) and "wait_initial" or "idle"
+  state.quiet_ticks = 0
+  state.stock_signature = nil
+  state.script_done = false
   script.on_nth_tick(2, setup)
 end)

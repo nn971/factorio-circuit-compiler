@@ -116,6 +116,7 @@ def route_wires(
     safe_span: float = DEFAULT_SAFE_WIRE_SPAN,
     relay_forbidden_areas: tuple[RelayForbiddenArea, ...] = (),
     progress: ProgressCallback | None = None,
+    search_expansion_limit: int | None = None,
 ) -> RoutingPlan:
     """Route all logical wires with collision-free blank constant-combinator relays.
 
@@ -163,6 +164,7 @@ def route_wires(
                 edge_total=total_connections,
                 forbidden_areas=relay_forbidden_areas,
                 progress=progress,
+                search_expansion_limit=search_expansion_limit,
             )
 
         relay_ids: list[int] = []
@@ -230,6 +232,7 @@ def _find_relay_positions(
     edge_total: int,
     forbidden_areas: tuple[RelayForbiddenArea, ...] = (),
     progress: ProgressCallback | None = None,
+    search_expansion_limit: int | None = None,
 ) -> list[tuple[float, float]]:
     distance = _distance(source, target)
     dx = target[0] - source[0]
@@ -284,6 +287,7 @@ def _find_relay_positions(
         edge_total=edge_total,
         forbidden_areas=forbidden_areas,
         progress=progress,
+        search_expansion_limit=search_expansion_limit,
     )
     if fallback is not None:
         return fallback
@@ -304,6 +308,7 @@ def _find_grid_relay_positions(
     edge_total: int,
     forbidden_areas: tuple[RelayForbiddenArea, ...] = (),
     progress: ProgressCallback | None = None,
+    search_expansion_limit: int | None = None,
 ) -> list[tuple[float, float]] | None:
     """Find a relay chain on a half-tile lattice when straight parallel lanes fail.
 
@@ -337,7 +342,12 @@ def _find_grid_relay_positions(
         return clear
 
     serial = count()
-    expansion_limit = max(6_000, min(40_000, 120 * max(1, len(occupied))))
+    if search_expansion_limit is not None:
+        if search_expansion_limit <= 0:
+            raise ValueError("search_expansion_limit must be positive")
+        expansion_limit = search_expansion_limit
+    else:
+        expansion_limit = max(6_000, min(40_000, 120 * max(1, len(occupied))))
     margin_scales = (1.0, 2.0, 4.0)
     total_expansion_budget = expansion_limit * len(margin_scales)
     report_progress(

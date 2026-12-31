@@ -223,3 +223,29 @@ def test_indexed_selector_semantics_and_target_configuration() -> None:
         (False, 1),
         (True, 9),
     }
+
+
+def test_any_wildcard_presence_matches_engine_condition_semantics() -> None:
+    circuit = Circuit("vector_any_wildcard")
+    values = circuit.signals("values")
+    circuit.output("any", values.any())
+    circuit.output("positive_any", values.positive().any())
+    result = compile_circuit(circuit)
+    trace = simulate_stream(
+        result.physical_circuit,
+        [
+            {"values": {IRON: 2}},
+            {"values": {}},
+            {"values": {COPPER: -3}},
+        ],
+        flush_ticks=2,
+    )
+    # Factorio's signal-anything comparison is a wildcard over nonzero lanes, not a read of a
+    # literal virtual lane. Both conditions have one decider stage.
+    phases = [port.phase for port in result.physical_circuit.outputs]
+    assert phases == [1, 2]
+    assert trace[0] == (0, 0)
+    assert trace[1] == (1, 0)
+    assert trace[2] == (0, 1)
+    assert trace[3] == (1, 0)
+    assert trace[4] == (0, 0)

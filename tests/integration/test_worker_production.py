@@ -1,0 +1,381 @@
+"""Logical and physical-simulator contracts for reusable production circuits."""
+
+from __future__ import annotations
+
+from functools import cache
+
+from factorio_circuit import SignalId, compile_circuit
+from factorio_circuit.production import (
+    build_completion_bus,
+    build_completion_reporters,
+    build_worker_cell,
+)
+from factorio_circuit.simulate.physical import PhysicalSimulator, simulate_stream
+
+RECIPE = SignalId("recipe", "copper-cable")
+GEAR = SignalId("recipe", "iron-gear-wheel")
+PLATE = SignalId("item", "copper-plate")
+IRON = SignalId("item", "iron-plate")
+
+
+@cache
+def _cell():
+    return compile_circuit(build_worker_cell())
+
+
+def _drive(
+    result,
+    *,
+    job: dict[SignalId, int],
+    completed: dict[SignalId, int] | None = None,
+    ingredients: dict[SignalId, int] | None = None,
+    working: int = 0,
+    ticks: int = 160,
+    selected: int = 1,
+    valid: int = 1,
+    remaining_count: int | None = None,
+):
+    simulator = PhysicalSimulator(result.physical_circuit)
+    names = [port.name for port in result.physical_circuit.outputs]
+    rows = []
+    if remaining_count is None:
+        remaining_count = max(0, sum(job.values()) - sum((completed or {}).values()))
+    for _tick in range(ticks):
+        row = {
+            "selected": selected,
+            "valid": valid,
+            "job": job,
+            "completed": completed or {},
+            "ingredients": ingredients or {PLATE: 1},
+            "working": working,
+            "remaining_count": remaining_count,
+        }
+        rows.append(dict(zip(names, simulator.step(row), strict=True)))
+    return rows
+
+
+def _first_index(rows, predicate) -> int | None:
+    for index, row in enumerate(rows):
+        if predicate(row):
+            return index
+    return None
+
+
+def test_worker_identity_is_one_hot_and_demand_matches_remaining_work() -> None:
+    result = _cell()
+    rows = _drive(result, job={RECIPE: 64})
+    accepted = _first_index(rows, lambda row: row["accepted"] == 1)
+    assert accepted is not None
+    assert rows[accepted]["recipe"] == {RECIPE: 1}
+    active = _first_index(rows, lambda row: row["demand"])
+    assert active is not None
+    assert rows[active]["demand"] == {PLATE: 64}
+    assert rows[active]["enable"] == 1
+    assert any(row["demand"] and row["feeder_enable"] for row in rows)
+    assert rows[-1]["accepted"] == 1
+
+    for crafts in (1, 2, 5, 8, 31, 32, 64):
+        rows = _drive(result, job={RECIPE: crafts}, ticks=140)
+        demand = next((row["demand"] for row in rows if row["demand"]), None)
+        assert demand == {PLATE: crafts}, (crafts, demand)
+    # Machine content observed after the per-craft latch is subtracted from the remaining
+    # need; extra requester material is not pulled into the machine once it already covers the
+    # remaining batch.
+    simulator = PhysicalSimulator(result.physical_circuit)
+    names = [port.name for port in result.physical_circuit.outputs]
+    observed = []
+    for tick in range(320):
+        ingredients = {PLATE: 1 if tick < 180 else 3}
+        row = {
+            "selected": 1,
+            "valid": 1,
+            "job": {RECIPE: 5},
+            "completed": {},
+            "ingredients": ingredients,
+            "working": 0,
+            "remaining_count": 5,
+        }
+        observed.append(dict(zip(names, simulator.step(row), strict=True)))
+    assert observed[200]["demand"] == {PLATE: 3}
+    assert observed[200]["feeder_enable"] == 1
+    simulator = PhysicalSimulator(result.physical_circuit)
+    observed = []
+    for tick in range(320):
+        ingredients = {PLATE: 1 if tick < 180 else 1 + 5}
+        row = {
+            "selected": 1,
+            "valid": 1,
+            "job": {RECIPE: 5},
+            "completed": {},
+            "ingredients": ingredients,
+            "working": 0,
+            "remaining_count": 5,
+        }
+        observed.append(dict(zip(names, simulator.step(row), strict=True)))
+    assert all(not row["demand"] for row in observed[200:])
+    assert all(row["feeder_enable"] == 0 for row in observed[200:])
+
+
+def test_worker_rejects_empty_zero_and_negative_offers() -> None:
+    result = _cell()
+    for job in ({}, {RECIPE: 0}, {RECIPE: -3}):
+        rows = _drive(result, job=job, ticks=140)
+        assert all(row["accepted"] == 0 for row in rows)
+        assert all(row["enable"] == 0 for row in rows)
+        assert all(row["feeder_enable"] == 0 for row in rows)
+        assert all(not row["demand"] for row in rows)
+        assert all(not row["recipe"] for row in rows)
+
+
+def test_worker_ready_requires_release_and_captures_once() -> None:
+    result = _cell()
+    rows = _drive(result, job={RECIPE: 2}, ticks=160)
+    # Selection and valid stay high: the receipt is held and ready falls until release.
+    accepted = _first_index(rows, lambda row: row["accepted"] == 1)
+    assert accepted is not None
+    assert rows[-1]["accepted"] == 1
+    assert rows[-1]["ready"] == 0
+    assert sum(1 for row in rows if row["accepted"] == 1) == len(rows) - accepted
+
+    simulator = PhysicalSimulator(result.physical_circuit)
+    names = [port.name for port in result.physical_circuit.outputs]
+    seen_accepted = False
+    ready_after_release = False
+    for tick in range(500):
+        selected = 1 if tick < 80 else 0
+        row = {
+            "selected": selected,
+            "valid": selected,
+            "job": {RECIPE: 2} if selected else {},
+            "completed": {RECIPE: 2} if tick >= 70 else {},
+            "ingredients": {PLATE: 1},
+            "working": 0,
+            "remaining_count": max(0, 2 - (2 if tick >= 70 else 0)),
+        }
+        out = dict(zip(names, simulator.step(row), strict=True))
+        if out["accepted"]:
+            seen_accepted = True
+        if seen_accepted and tick >= 80 and out["accepted"] == 0 and out["ready"] == 1:
+            ready_after_release = True
+            break
+    assert seen_accepted and ready_after_release
+
+
+def _simulate_counted_batch(
+    result,
+    *,
+    crafts: int,
+    service: int = 24,
+    feed_period: int = 24,
+    capacity: int = 2,
+    hold_valid_through_craft: bool = False,
+    max_ticks: int = 4_000,
+):
+    simulator = PhysicalSimulator(result.physical_circuit)
+    names = [port.name for port in result.physical_circuit.outputs]
+    completed: dict[SignalId, int] = {}
+    working = 0
+    craft_left = 0
+    craft_identity: SignalId | None = None
+    buffer = 0
+    feed_timer = 0
+    phase = "offer"
+    captured = False
+    completions: list[SignalId] = []
+    ready_returned = False
+    enable_prev = 0
+    feeder_prev = 0
+    for _tick in range(max_ticks):
+        if feeder_prev:
+            feed_timer += 1
+            if feed_timer >= feed_period and buffer < capacity:
+                feed_timer = 0
+                buffer += 1
+        else:
+            feed_timer = 0
+        if craft_left > 0:
+            craft_left -= 1
+            working = 1
+            if craft_left == 0:
+                working = 0
+                assert craft_identity is not None
+                completions.append(craft_identity)
+                completed[craft_identity] = completed.get(craft_identity, 0) + 1
+        elif enable_prev and craft_identity is not None and buffer > 0:
+            buffer -= 1
+            craft_left = service
+            working = 1
+        else:
+            working = 0
+        selected = 1 if phase in ("offer", "hold") else 0
+        remaining_count = max(0, crafts - len(completions))
+        row = {
+            "selected": selected,
+            "valid": selected,
+            "job": {RECIPE: crafts} if selected else {},
+            "completed": dict(completed),
+            "ingredients": (
+                {PLATE: 1 + buffer + (1 if craft_left > 0 else 0)} if craft_identity else {}
+            ),
+            "working": working,
+            "remaining_count": remaining_count,
+        }
+        out = dict(zip(names, simulator.step(row), strict=True))
+        enable_prev = out["enable"]
+        feeder_prev = out["feeder_enable"]
+        if phase == "offer" and out["accepted"]:
+            captured = True
+            craft_identity = RECIPE
+            phase = "hold" if hold_valid_through_craft else "release"
+        elif phase == "hold":
+            if len(completions) >= crafts and out["ready"] == 0 and out["enable"] == 0:
+                # Ready is held low by the receipt; let the drain finish then release.
+                phase = "release"
+        elif phase == "release" and out["accepted"] == 0:
+            phase = "released"
+        if phase == "released" and out["ready"] == 1:
+            ready_returned = True
+            break
+    assert captured
+    return completions, ready_returned, buffer
+
+
+def test_worker_counts_batches_stops_promptly_and_rearms() -> None:
+    result = _cell()
+    for crafts in (1, 2, 5):
+        completions, ready_returned, buffer = _simulate_counted_batch(result, crafts=crafts)
+        assert len(completions) == crafts
+        assert ready_returned
+        assert buffer == 0
+    for crafts in (10, 15):
+        completions, ready_returned, buffer = _simulate_counted_batch(result, crafts=crafts)
+        assert crafts <= len(completions) <= crafts + 1
+        assert ready_returned
+        assert buffer == 0
+    completions, ready_returned, _buffer = _simulate_counted_batch(
+        result, crafts=3, hold_valid_through_craft=True
+    )
+    assert len(completions) == 3
+    assert ready_returned
+
+
+def test_completion_reporters_tag_occurrences_and_bus_sums_them() -> None:
+    report_result = compile_circuit(build_completion_reporters(2))
+    rows = [
+        {
+            "identity_0": {GEAR: 1},
+            "identity_1": {RECIPE: 1},
+            "finished_0": 1,
+            "finished_0__valid": 1,
+            "finished_1": 0,
+            "finished_1__valid": 0,
+        },
+        {
+            "identity_0": {GEAR: 1},
+            "identity_1": {RECIPE: 1},
+            "finished_0": 0,
+            "finished_0__valid": 0,
+            "finished_1": 1,
+            "finished_1__valid": 1,
+        },
+        {
+            "identity_0": {GEAR: 1},
+            "identity_1": {RECIPE: 1},
+            "finished_0": 1,
+            "finished_0__valid": 1,
+            "finished_1": 1,
+            "finished_1__valid": 1,
+        },
+        {
+            "identity_0": {GEAR: 1},
+            "identity_1": {RECIPE: 1},
+            "finished_0": 0,
+            "finished_0__valid": 0,
+            "finished_1": 0,
+            "finished_1__valid": 0,
+        },
+    ]
+    rows += [
+        {
+            "identity_0": {},
+            "identity_1": {},
+            "finished_0": 0,
+            "finished_0__valid": 0,
+            "finished_1": 0,
+            "finished_1__valid": 0,
+        }
+    ] * 8
+    trace = simulate_stream(report_result.physical_circuit, rows)
+    names = [port.name for port in report_result.physical_circuit.outputs]
+    observed = [dict(zip(names, row, strict=True)) for row in trace]
+    report0 = [
+        (index, row["report_0"]) for index, row in enumerate(observed) if row["report_0__valid"]
+    ]
+    report1 = [
+        (index, row["report_1"]) for index, row in enumerate(observed) if row["report_1__valid"]
+    ]
+    assert [payload for _index, payload in report0] == [{GEAR: 1}, {GEAR: 1}]
+    assert [payload for _index, payload in report1] == [{RECIPE: 1}, {RECIPE: 1}]
+    # Adjacent occurrences stay separate; simultaneous occurrences stay two present Events.
+    assert report0[0][0] + 1 == report1[0][0]
+    assert report0[1][0] == report1[1][0]
+
+    bus_result = compile_circuit(build_completion_bus(2))
+    bus_rows = [
+        {
+            "report_0": {GEAR: 1},
+            "report_0__valid": 1,
+            "report_1": {},
+            "report_1__valid": 0,
+        },
+        {
+            "report_0": {},
+            "report_0__valid": 0,
+            "report_1": {RECIPE: 1},
+            "report_1__valid": 1,
+        },
+        {
+            "report_0": {GEAR: 1},
+            "report_0__valid": 1,
+            "report_1": {RECIPE: 1},
+            "report_1__valid": 1,
+        },
+        {
+            "report_0": {},
+            "report_0__valid": 0,
+            "report_1": {},
+            "report_1__valid": 0,
+        },
+    ] + [{"report_0": {}, "report_0__valid": 0, "report_1": {}, "report_1__valid": 0}] * 12
+    bus_trace = simulate_stream(bus_result.physical_circuit, bus_rows)
+    bus_names = [port.name for port in bus_result.physical_circuit.outputs]
+    bus_observed = [dict(zip(bus_names, row, strict=True)) for row in bus_trace]
+    finished = [
+        (index, row["finished"]) for index, row in enumerate(bus_observed) if row["finished__valid"]
+    ]
+    assert [payload for _index, payload in finished] == [
+        {GEAR: 1},
+        {RECIPE: 1},
+        {GEAR: 1, RECIPE: 1},
+    ]
+    assert finished[0][0] + 1 == finished[1][0]
+    assert bus_observed[-1]["finished_total"] == {GEAR: 2, RECIPE: 2}
+    assert bus_observed[-1]["completed_0"] == {GEAR: 2}
+    assert bus_observed[-1]["completed_1"] == {RECIPE: 2}
+
+
+def test_native_finish_count_multiplies_one_hot_identity() -> None:
+    report_result = compile_circuit(build_completion_reporters(1))
+    rows = [
+        {
+            "identity_0": {GEAR: 1},
+            "finished_0": 2,
+            "finished_0__valid": 1,
+        },
+        {"identity_0": {GEAR: 1}, "finished_0": 0, "finished_0__valid": 0},
+    ] + [{"identity_0": {GEAR: 1}, "finished_0": 0, "finished_0__valid": 0}] * 6
+    trace = simulate_stream(report_result.physical_circuit, rows)
+    names = [port.name for port in report_result.physical_circuit.outputs]
+    observed = [dict(zip(names, row, strict=True)) for row in trace]
+    reports = [row["report_0"] for row in observed if row["report_0__valid"]]
+    assert reports == [{GEAR: 2}]

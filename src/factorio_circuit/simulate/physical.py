@@ -18,7 +18,11 @@ from factorio_circuit.ir.physical import (
     WireEndpoint,
 )
 from factorio_circuit.target.factorio.semantics import apply_binary, apply_compare, i32
-from factorio_circuit.target.factorio.signals import SIGNAL_EACH, SIGNAL_EVERYTHING
+from factorio_circuit.target.factorio.signals import (
+    SIGNAL_ANYTHING,
+    SIGNAL_EACH,
+    SIGNAL_EVERYTHING,
+)
 
 NetworkKey = tuple[WireColor, WireEndpoint]
 SignalMap = dict[SignalId, int]
@@ -379,11 +383,18 @@ def _decider_conditions_match(
 ) -> bool:
     result: bool | None = None
     for comparator, left, right, compare_type in conditions:
-        current = apply_compare(
-            comparator,
-            _read_decider_operand(left, inputs, each_signal),
-            _read_decider_operand(right, inputs, each_signal),
-        )
+        wildcard = left if left.signal in (SIGNAL_ANYTHING, SIGNAL_EVERYTHING) else None
+        if wildcard is not None:
+            right_value = _read_decider_operand(right, inputs, each_signal)
+            lanes = _combined_inputs(inputs, wildcard.networks)
+            comparison = [apply_compare(comparator, value, right_value) for value in lanes.values()]
+            current = any(comparison) if wildcard.signal == SIGNAL_ANYTHING else all(comparison)
+        else:
+            current = apply_compare(
+                comparator,
+                _read_decider_operand(left, inputs, each_signal),
+                _read_decider_operand(right, inputs, each_signal),
+            )
         if result is None:
             result = current
         elif compare_type == "or":
