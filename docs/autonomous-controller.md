@@ -100,9 +100,14 @@ A window settles only when all of the following hold for the configured settle w
 - stock, finished total and target observations are unchanged;
 - accepted window crafts equal completed crafts since the window started.
 
-`settled` is raised only when the plan reports no missing work and no raw shortage. If the plan
-has raw shortage or the window drains against an unmet target, `blocked` is raised and
-`shortage` retains the raw deficit. `shortage` is cleared at the start of the next plan. When a
+`settled` is raised only when the plan reports no missing work and no raw shortage. Entering the
+settled state directly from idle also captures the target and stock snapshot with that state, so
+an already-met target, or an empty target with non-empty stock, does not look like a fresh input
+change on the next state period. The settled flag therefore stays continuous across state periods
+until the target or stock actually changes; a real target change still invalidates the snapshot
+and reactivates planning, or retires to idle when the new target is empty. If the plan has raw
+shortage or the window drains against an unmet target, `blocked` is raised and `shortage` retains
+the raw deficit. `shortage` is cleared at the start of the next plan. When a
 plan has raw shortage but still has work, the controller may execute the feasible prefix and
 then reports blocked at drain. A later snapshot change (for example stock restoration or a
 target change) starts a new plan; invalid inputs enter `fault` and recover only after the

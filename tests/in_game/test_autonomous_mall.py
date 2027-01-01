@@ -39,7 +39,7 @@ from tools.factorio_test.compare import (
     observed_port_map,
     scalar_value,
 )
-from tools.factorio_test.fixture import FixtureAction, validate_fixture
+from tools.factorio_test.fixture import FixtureAction, PortBinding, validate_fixture
 from tools.factorio_test.launcher import RunOutcome, new_run_id, run_fixture
 
 pytestmark = pytest.mark.acceptance
@@ -135,6 +135,21 @@ SHORTAGE_CRAFTS = {
     "fast-splitter": 1,
 }
 
+CONTROLLER_PERIOD_TICKS = 15
+STABILITY_STOP_TICKS = 5 * CONTROLLER_PERIOD_TICKS
+STABILITY_MINIMUM_TICKS = 4 * CONTROLLER_PERIOD_TICKS
+SHORTAGE_RESTORE_TICK = 6000
+FAULT_RECOVERY_TICK = 500
+TARGET_CHANGE_TICK = 2800
+TARGET_CHANGE_STOP_AFTER_TICK = 3000
+STABILITY_TARGET_ZERO_TICK = 600
+STABILITY_TARGET_REACTIVATE_TICK = 1200
+STABILITY_TARGET_STOP_AFTER_TICK = 2000
+STABILITY_TARGET_RECORD_ROWS = 8000
+STABILITY_INITIAL_TARGET = {"fast-splitter": 5}
+STABILITY_INITIAL_STOCK = {"fast-splitter": 5, "copper-plate": 5}
+STABILITY_REACTIVATION_TARGET = {"copper-cable": 5}
+
 
 @dataclass(frozen=True, slots=True)
 class MallBundle:
@@ -148,6 +163,7 @@ class MallCase:
     outcome: RunOutcome
     analysis: ClosedLoopAnalysis
     windows: tuple[PolicyWindow, ...]
+    ports: Mapping[str, PortBinding]
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +199,7 @@ def _run_case(
     extra_actions: Sequence[FixtureAction] = (),
     external_stock: Mapping[str, int] | None = None,
     stop_after_tick: int = 0,
+    stop_ticks: int = 2,
     record_rows: int = 60_000,
 ) -> MallCase:
     trace_ports = (
@@ -202,6 +219,7 @@ def _run_case(
         record_rows=record_rows,
         target_changes=target_changes,
         stop_on_settled=True,
+        stop_ticks=stop_ticks,
         stop_after_tick=stop_after_tick,
         trace_ports=trace_ports,
     )
@@ -222,7 +240,12 @@ def _run_case(
         bundle.blueprint,
         ports=ports,
     )
-    return MallCase(outcome=outcome, analysis=analysis, windows=windows)
+    return MallCase(
+        outcome=outcome,
+        analysis=analysis,
+        windows=windows,
+        ports=ports,
+    )
 
 
 def _stock_addition_actions(
@@ -256,6 +279,89 @@ def _output_scalar(row: Any, port: Any) -> int:
 
 def _output_vector(row: Any, port: Any) -> Mapping[str, int]:
     return observed_port_map(row, "output", port)
+
+
+def _assert_status_stable_after_rise(
+    rows: Sequence[Any],
+    port: PortBinding,
+    *,
+    label: str,
+    start_tick: int = 0,
+    end_tick: int | None = None,
+    minimum_ticks: int = STABILITY_MINIMUM_TICKS,
+) -> Any:
+    if end_tick is None:
+        end_tick = rows[-1].tick + 1
+    window = [row for row in rows if start_tick <= row.tick < end_tick]
+    assert window, f"{label}: no trace rows in observation window"
+    first = next((row for row in window if _output_scalar(row, port) > 0), None)
+    assert first is not None, f"{label}: status never rose during observation"
+    dropped = [
+        row.tick for row in window if row.tick >= first.tick and _output_scalar(row, port) <= 0
+    ]
+    assert not dropped, (
+        f"{label}: status dropped at ticks {dropped[:8]} after rising at tick {first.tick}"
+    )
+    observed_ticks = end_tick - first.tick
+    assert observed_ticks >= minimum_ticks, (
+        f"{label}: observed only {observed_ticks} stable ticks, expected >= {minimum_ticks}"
+    )
+    return first
+
+
+def _assert_status_drops_then_stabilizes(
+    rows: Sequence[Any],
+    port: PortBinding,
+    *,
+    label: str,
+    change_tick: int,
+    end_tick: int | None = None,
+    minimum_ticks: int = STABILITY_MINIMUM_TICKS,
+) -> Any:
+    if end_tick is None:
+        end_tick = rows[-1].tick + 1
+    after = [row for row in rows if change_tick <= row.tick < end_tick]
+    dropped = next((row for row in after if _output_scalar(row, port) == 0), None)
+    assert dropped is not None, f"{label}: status never dropped after tick {change_tick}"
+    rise = next(
+        (row for row in after if row.tick > dropped.tick and _output_scalar(row, port) > 0),
+        None,
+    )
+    assert rise is not None, f"{label}: status never recovered after tick {change_tick}"
+    reverted = [
+        row.tick for row in after if row.tick >= rise.tick and _output_scalar(row, port) <= 0
+    ]
+    assert not reverted, (
+        f"{label}: status dropped at ticks {reverted[:8]} after recovering at tick {rise.tick}"
+    )
+    observed_ticks = end_tick - rise.tick
+    assert observed_ticks >= minimum_ticks, (
+        f"{label}: observed only {observed_ticks} stable ticks after recovery, "
+        f"expected >= {minimum_ticks}"
+    )
+    return rise
+
+
+def _assert_no_dispatch(
+    rows: Sequence[Any],
+    ports: Mapping[str, PortBinding],
+    *,
+    label: str,
+    start_tick: int = 0,
+    end_tick: int | None = None,
+) -> None:
+    if end_tick is None:
+        end_tick = rows[-1].tick + 1
+    request = ports["request"]
+    valid = ports["valid"]
+    offer = ports["offer"]
+    for row in rows:
+        if not start_tick <= row.tick < end_tick:
+            continue
+        assert _output_scalar(row, request) == 0, f"{label}: request asserted at tick {row.tick}"
+        assert _output_scalar(row, valid) == 0, f"{label}: valid asserted at tick {row.tick}"
+        payload = _output_vector(row, offer)
+        assert not payload, f"{label}: offer payload at tick {row.tick}: {dict(payload)}"
 
 
 @pytest.fixture(scope="session")
@@ -326,6 +432,7 @@ def zero_run(engine: EngineEnvironment, two_worker_mall: MallBundle) -> MallCase
         case="closed_loop_zero",
         target={},
         initial_stock={"iron-plate": 10},
+        stop_ticks=STABILITY_STOP_TICKS,
         record_rows=1000,
     )
 
@@ -338,6 +445,7 @@ def met_run(engine: EngineEnvironment, two_worker_mall: MallBundle) -> MallCase:
         case="closed_loop_already_met",
         target={"fast-splitter": 5},
         initial_stock={"fast-splitter": 5},
+        stop_ticks=STABILITY_STOP_TICKS,
         record_rows=1000,
     )
 
@@ -350,9 +458,28 @@ def target_change_run(engine: EngineEnvironment, two_worker_mall: MallBundle) ->
         case="closed_loop_target_change",
         target={"iron-gear-wheel": 1},
         initial_stock={"iron-plate": 50, "copper-plate": 25},
-        target_changes=((2800, {"fast-splitter": 1}),),
-        stop_after_tick=3000,
+        target_changes=((TARGET_CHANGE_TICK, {"fast-splitter": 1}),),
+        stop_after_tick=TARGET_CHANGE_STOP_AFTER_TICK,
+        stop_ticks=STABILITY_STOP_TICKS,
         record_rows=50_000,
+    )
+
+
+@pytest.fixture(scope="session")
+def target_stability_run(engine: EngineEnvironment, two_worker_mall: MallBundle) -> MallCase:
+    return _run_case(
+        engine,
+        two_worker_mall,
+        case="closed_loop_target_stability",
+        target=dict(STABILITY_INITIAL_TARGET),
+        initial_stock=dict(STABILITY_INITIAL_STOCK),
+        target_changes=(
+            (STABILITY_TARGET_ZERO_TICK, {}),
+            (STABILITY_TARGET_REACTIVATE_TICK, dict(STABILITY_REACTIVATION_TARGET)),
+        ),
+        stop_after_tick=STABILITY_TARGET_STOP_AFTER_TICK,
+        stop_ticks=STABILITY_STOP_TICKS,
+        record_rows=STABILITY_TARGET_RECORD_ROWS,
     )
 
 
@@ -368,10 +495,11 @@ def shortage_run(engine: EngineEnvironment, two_worker_mall: MallBundle) -> Mall
         full_trace=True,
         extra_actions=_stock_addition_actions(
             two_worker_mall.blueprint,
-            tick=6000,
+            tick=SHORTAGE_RESTORE_TICK,
             items=additions,
         ),
         external_stock=additions,
+        stop_ticks=STABILITY_STOP_TICKS,
     )
 
 
@@ -383,7 +511,8 @@ def fault_run(engine: EngineEnvironment, two_worker_mall: MallBundle) -> MallCas
         case="closed_loop_fault_recovery",
         target={"stone": 1},
         initial_stock=dict(LEAN_STOCK),
-        target_changes=((500, {"fast-splitter": 5}),),
+        target_changes=((FAULT_RECOVERY_TICK, {"fast-splitter": 5}),),
+        stop_ticks=STABILITY_STOP_TICKS,
     )
 
 
@@ -617,6 +746,16 @@ def test_zero_target_settles_without_offers(zero_run: MallCase) -> None:
     _assert_clean_completion(zero_run, peak=0)
 
 
+def test_zero_target_settled_status_stays_stable(zero_run: MallCase) -> None:
+    rows = zero_run.outcome.artifacts.trace.rows
+    _assert_status_stable_after_rise(
+        rows,
+        zero_run.ports["settled"],
+        label="zero-target settled status",
+    )
+    _assert_no_dispatch(rows, zero_run.ports, label="zero-target settled interval")
+
+
 def test_already_met_target_settles_without_offers(met_run: MallCase) -> None:
     analysis = met_run.analysis
     assert _offer_sequence(met_run) == ()
@@ -625,6 +764,16 @@ def test_already_met_target_settles_without_offers(met_run: MallCase) -> None:
     assert analysis.actual_crafts == {}
     assert dict(analysis.final_public_stock) == {"fast-splitter": 5}
     _assert_clean_completion(met_run, peak=0)
+
+
+def test_already_met_target_settled_status_stays_stable(met_run: MallCase) -> None:
+    rows = met_run.outcome.artifacts.trace.rows
+    _assert_status_stable_after_rise(
+        rows,
+        met_run.ports["settled"],
+        label="already-met-target settled status",
+    )
+    _assert_no_dispatch(rows, met_run.ports, label="already-met-target settled interval")
 
 
 def test_target_change_after_settlement_replans_to_new_target(target_change_run: MallCase) -> None:
@@ -670,6 +819,78 @@ def test_target_change_after_settlement_replans_to_new_target(target_change_run:
     _assert_clean_completion(target_change_run, peak=2)
 
 
+def test_target_change_settled_status_is_stable(target_change_run: MallCase) -> None:
+    rows = target_change_run.outcome.artifacts.trace.rows
+    _assert_status_stable_after_rise(
+        rows,
+        target_change_run.ports["settled"],
+        label="initial target settled status",
+        end_tick=TARGET_CHANGE_TICK,
+    )
+    final_rise = _assert_status_drops_then_stabilizes(
+        rows,
+        target_change_run.ports["settled"],
+        label="reactivated target settled status",
+        change_tick=TARGET_CHANGE_TICK,
+    )
+    _assert_no_dispatch(
+        rows,
+        target_change_run.ports,
+        label="target-change final settled interval",
+        start_tick=final_rise.tick,
+    )
+
+
+def test_target_changes_reactivate_and_keep_settled_status_stable(
+    target_stability_run: MallCase,
+) -> None:
+    rows = target_stability_run.outcome.artifacts.trace.rows
+    ports = target_stability_run.ports
+    _assert_status_stable_after_rise(
+        rows,
+        ports["settled"],
+        label="initial already-met-target settled status",
+        end_tick=STABILITY_TARGET_ZERO_TICK,
+    )
+    _assert_status_drops_then_stabilizes(
+        rows,
+        ports["settled"],
+        label="zero-target settled status after target change",
+        change_tick=STABILITY_TARGET_ZERO_TICK,
+        end_tick=STABILITY_TARGET_REACTIVATE_TICK,
+    )
+    _assert_no_dispatch(
+        rows,
+        ports,
+        label="settled zero/already-met interval",
+        end_tick=STABILITY_TARGET_REACTIVATE_TICK,
+    )
+    final_rise = _assert_status_drops_then_stabilizes(
+        rows,
+        ports["settled"],
+        label="reactivated cable-target settled status",
+        change_tick=STABILITY_TARGET_REACTIVATE_TICK,
+    )
+    _assert_no_dispatch(
+        rows,
+        ports,
+        label="final settled interval after reactivation",
+        start_tick=final_rise.tick,
+    )
+    analysis = target_stability_run.analysis
+    assert _offer_sequence(target_stability_run) == (("copper-cable", 3),)
+    assert all(
+        offer.receipt_tick > STABILITY_TARGET_REACTIVATE_TICK for offer in analysis.offer_records
+    )
+    assert analysis.actual_crafts == {"copper-cable": 3}
+    assert dict(analysis.final_public_stock) == {
+        "fast-splitter": 5,
+        "copper-plate": 2,
+        "copper-cable": 6,
+    }
+    _assert_clean_completion(target_stability_run, peak=1)
+
+
 def test_raw_shortage_blocks_then_stock_restoration_completes(
     shortage_run: MallCase,
     two_worker_mall: MallBundle,
@@ -695,6 +916,30 @@ def test_raw_shortage_blocks_then_stock_restoration_completes(
     assert observed_shortage, "controller never reported a raw-shortage blocked window"
 
 
+def test_blocked_status_stays_stable_until_stock_restoration(shortage_run: MallCase) -> None:
+    rows = shortage_run.outcome.artifacts.trace.rows
+    ports = shortage_run.ports
+    first_blocked = _assert_status_stable_after_rise(
+        rows,
+        ports["blocked"],
+        label="blocked status",
+        end_tick=SHORTAGE_RESTORE_TICK,
+    )
+    _assert_no_dispatch(
+        rows,
+        ports,
+        label="blocked interval",
+        start_tick=first_blocked.tick,
+        end_tick=SHORTAGE_RESTORE_TICK,
+    )
+    _assert_status_stable_after_rise(
+        rows,
+        ports["settled"],
+        label="settled status after stock restoration",
+    )
+    assert _output_scalar(rows[-1], ports["blocked"]) == 0
+
+
 def test_unsupported_target_faults_then_recovers_to_lean_reference(
     fault_run: MallCase,
     two_worker_mall: MallBundle,
@@ -712,6 +957,30 @@ def test_unsupported_target_faults_then_recovers_to_lean_reference(
     assert any(
         _output_scalar(row, ports["fault"]) > 0 for row in fault_run.outcome.artifacts.trace.rows
     ), "controller never reported the unsupported target as a fault"
+
+
+def test_fault_status_stays_stable_until_valid_target(fault_run: MallCase) -> None:
+    rows = fault_run.outcome.artifacts.trace.rows
+    ports = fault_run.ports
+    first_fault = _assert_status_stable_after_rise(
+        rows,
+        ports["fault"],
+        label="fault status",
+        end_tick=FAULT_RECOVERY_TICK,
+    )
+    _assert_no_dispatch(
+        rows,
+        ports,
+        label="fault interval",
+        start_tick=first_fault.tick,
+        end_tick=FAULT_RECOVERY_TICK,
+    )
+    _assert_status_stable_after_rise(
+        rows,
+        ports["settled"],
+        label="settled status after fault recovery",
+    )
+    assert _output_scalar(rows[-1], ports["fault"]) == 0
 
 
 def test_four_workers_dispatch_a_full_window_concurrently(

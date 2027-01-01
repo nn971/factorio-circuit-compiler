@@ -667,8 +667,8 @@ def build_mall_controller(
             (timer_driving, timer_next),
         ],
     )
-    update(snapshot_stock, [(start_plan, stock)])
-    update(snapshot_target, [(start_plan, target)])
+    update(snapshot_stock, [(start_plan | idle_to_wait_met, stock)])
+    update(snapshot_target, [(start_plan | idle_to_wait_met, target)])
     update(
         demand_vector,
         [
