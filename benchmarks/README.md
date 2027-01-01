@@ -324,7 +324,7 @@ The real-engine production acceptance is:
 uv run pytest -m acceptance tests/in_game/test_autonomous_workers.py -v
 ```
 
-It drives the lean five-fast-splitter reference through four offer rounds over two real workers,
+It drives the lean five-fast-splitter reference through five offer rounds over two real workers,
 40 logistic robots, requester/passive-provider chests, storage and real assembling machines. The
 measured run executes exactly the reference crafts (`copper-cable` 113, `iron-gear-wheel` 60,
 `electronic-circuit` 75, `transport-belt` 10, `splitter` 5, `fast-splitter` 5), ends with five
