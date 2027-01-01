@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from math import ceil, hypot
 
@@ -63,6 +63,12 @@ class PhysicalSynthesizer:
     safe_wire_span: float = DEFAULT_SAFE_WIRE_SPAN
     signal_pool: tuple[SignalId, ...] = DEFAULT_VIRTUAL_SIGNAL_POOL
     placement_options: PlacementOptions | None = None
+    _wildcard_groups: tuple[frozenset[int], ...] | None = field(
+        default=None, init=False, repr=False
+    )
+    _wildcard_membership: dict[int, tuple[frozenset[int], ...]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def synthesize(self) -> Layout:
         self.circuit.validate()
@@ -365,6 +371,16 @@ class PhysicalSynthesizer:
         }
         if self._pair(left_id, right_id) in explicit:
             return False
+        # A net read through an ``each`` wildcard must carry exactly the operand's declared lanes.
+        # Coalescing it with an unrelated net adds lanes to the wildcard read even when those lanes
+        # use different signals, which changes the arithmetic/decider result.
+        membership = self._wildcard_group_membership()
+        for group in membership.get(left_id, ()):
+            if right_id not in group:
+                return False
+        for group in membership.get(right_id, ()):
+            if left_id not in group:
+                return False
         left = self.circuit.net_by_id(left_id)
         right = self.circuit.net_by_id(right_id)
         if left.carries_dynamic_vector or right.carries_dynamic_vector:
@@ -385,6 +401,7 @@ class PhysicalSynthesizer:
         explicit = {
             self._pair(conflict.left, conflict.right) for conflict in self.circuit.net_conflicts
         }
+        membership = self._wildcard_group_membership()
         unsafe: set[tuple[int, int]] = set()
         alias_roots = self._signal_alias_roots()
         for net_ids in members.values():
@@ -394,15 +411,59 @@ class PhysicalSynthesizer:
                 right = self.circuit.net_by_id(right_id)
                 left_aliases = {alias_roots[signal] for signal in left.signals}
                 right_aliases = {alias_roots[signal] for signal in right.signals}
+                wildcard_conflict = any(
+                    right_id not in group for group in membership.get(left_id, ())
+                ) or any(left_id not in group for group in membership.get(right_id, ()))
                 if (
                     pair in explicit
                     or left.carries_dynamic_vector
                     or right.carries_dynamic_vector
                     or left_aliases & right_aliases
                     or set(left.fixed_signals) & set(right.fixed_signals)
+                    or wildcard_conflict
                 ):
                     unsafe.add(pair)
         return unsafe
+
+    def _wildcard_group_membership(self) -> dict[int, tuple[frozenset[int], ...]]:
+        """Return the ``each`` operand lane groups that contain each abstract net.
+
+        Arithmetic and decider wildcard operands read every lane present on their selected wire.
+        The operand's declared nets may intentionally coalesce with one another, but any other net
+        merged into that wire would silently contribute additional lanes.  Physical synthesis
+        therefore treats each wildcard operand's declared net set as a lane-isolation group.
+        """
+
+        if self._wildcard_groups is None:
+            groups: list[frozenset[int]] = []
+            for entity in self.circuit.entities:
+                operands: tuple[abstract.Operand, ...]
+                if isinstance(entity, abstract.ArithmeticCombinator):
+                    operands = (entity.left, entity.right)
+                elif isinstance(entity, abstract.DeciderCombinator):
+                    operands = (
+                        entity.left,
+                        entity.right,
+                        *(
+                            operand
+                            for condition in entity.additional_conditions
+                            for operand in (condition.left, condition.right)
+                        ),
+                    )
+                else:
+                    continue
+                for operand in operands:
+                    if operand.each:
+                        groups.append(frozenset(operand.nets))
+            self._wildcard_groups = tuple(dict.fromkeys(groups))
+            membership: dict[int, list[frozenset[int]]] = defaultdict(list)
+            for group in self._wildcard_groups:
+                for net_id in group:
+                    membership[net_id].append(group)
+            self._wildcard_membership = {
+                net_id: tuple(groups_for_net) for net_id, groups_for_net in membership.items()
+            }
+        return self._wildcard_membership
 
     @staticmethod
     def _coalescing_score(

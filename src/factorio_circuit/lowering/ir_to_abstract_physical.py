@@ -1186,11 +1186,54 @@ class AbstractPhysicalLowerer:
             target_phase + FACTORIO_LATENCY.operation_latency("scalar_binary", "select"),
         )
 
-    @staticmethod
-    def _can_use_decider_mux_arm(condition: RealizedValue, arm: RealizedValue | int) -> bool:
+    def _can_use_decider_mux_arm(self, condition: RealizedValue, arm: RealizedValue | int) -> bool:
         if isinstance(arm, int):
             return True
-        return arm.clean_single_lane and arm.net != condition.net
+        return (
+            arm.clean_single_lane
+            and arm.net != condition.net
+            and self._arm_net_reads_only_its_lane(arm.net)
+        )
+
+    def _arm_net_reads_only_its_lane(self, net_id: int) -> bool:
+        """Return whether an ``each`` mux arm can read this net without seeing extra lanes.
+
+        The decider mux arm consumes its data net through ``each`` and copies every present lane
+        into one output signal.  It is therefore only valid when the net is produced by scalar
+        values and consumed exclusively by wildcard operands naming that net alone.  A net also
+        used by a compare or arithmetic operand may coalesce with unrelated nets during synthesis
+        and silently add their lanes, so such arms fall back to the arithmetic mux.
+        """
+
+        builder = self.net_builders.get(net_id)
+        if builder is None:
+            return False
+        entities = {entity.id: entity for entity in self.circuit.entities}
+        for endpoint in builder.endpoints:
+            if endpoint.connector != Connector.INPUT:
+                continue
+            entity = entities.get(endpoint.entity)
+            operands: tuple[Operand, ...]
+            if isinstance(entity, ArithmeticCombinator):
+                operands = (entity.left, entity.right)
+            elif isinstance(entity, DeciderCombinator):
+                operands = (
+                    entity.left,
+                    entity.right,
+                    *(
+                        operand
+                        for condition in entity.additional_conditions
+                        for operand in (condition.left, condition.right)
+                    ),
+                )
+            else:
+                return False
+            for operand in operands:
+                if net_id not in operand.nets:
+                    continue
+                if not operand.each or set(operand.nets) != {net_id}:
+                    return False
+        return True
 
     def _emit_decider_mux_arm(
         self,

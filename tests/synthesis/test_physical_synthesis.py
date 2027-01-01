@@ -194,6 +194,60 @@ def test_runtime_open_vector_net_never_coalesces_with_another_net() -> None:
     assert layout.coalesced_net_groups[1] != layout.coalesced_net_groups[2]
 
 
+def test_each_operand_net_never_coalesces_with_unrelated_net() -> None:
+    circuit = AbstractPhysicalCircuit("wildcard_lane_isolation")
+    circuit.signals.extend(
+        (AbstractSignal(1), AbstractSignal(2), AbstractSignal(3), AbstractSignal(4))
+    )
+    circuit.entities.extend(
+        (
+            ConstantCombinator(1, annotation_only=True, description="source a"),
+            ConstantCombinator(2, annotation_only=True, description="source b"),
+            ArithmeticCombinator(
+                id=3,
+                operation="+",
+                left=Operand(each=True, nets=(1,)),
+                right=Operand(constant=0),
+                output_each=False,
+                output_signal=3,
+            ),
+            ArithmeticCombinator(
+                id=4,
+                operation="+",
+                left=Operand(signal=1, nets=(1,)),
+                right=Operand(signal=2, nets=(2,)),
+                output_each=False,
+                output_signal=4,
+            ),
+        )
+    )
+    circuit.nets.extend(
+        (
+            AbstractNet(
+                1,
+                (1,),
+                (
+                    Endpoint(1, Connector.SINGLE),
+                    Endpoint(3, Connector.INPUT),
+                    Endpoint(4, Connector.INPUT),
+                ),
+            ),
+            AbstractNet(
+                2,
+                (2,),
+                (Endpoint(2, Connector.SINGLE), Endpoint(4, Connector.INPUT)),
+            ),
+            AbstractNet(3, (3,), (Endpoint(3, Connector.OUTPUT),)),
+            AbstractNet(4, (4,), (Endpoint(4, Connector.OUTPUT),)),
+        )
+    )
+
+    layout = synthesize_layout(circuit)
+
+    assert layout.assigned_net_colors[1] != layout.assigned_net_colors[2]
+    assert layout.coalesced_net_groups[1] != layout.coalesced_net_groups[2]
+
+
 def test_runtime_open_vector_net_rejects_compiler_allocated_lane() -> None:
     circuit = AbstractPhysicalCircuit("dynamic_vector_compiler_lane")
     circuit.signals.append(AbstractSignal(1))
