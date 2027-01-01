@@ -164,19 +164,28 @@ def test_blocked_output_holds_old_recipe_until_restored(engine: EngineEnvironmen
     assert all(not extra for extra in analysis.per_assignment_extra)
     first, second = analysis.assignments
     assert first.recipe == GEAR and second.recipe == CABLE
-    assert second.accepted_tick < 3000 < second.ready_tick
+    assert first.latched_tick is not None
+    assert first.ready_tick is not None and first.ready_tick > 3000
+    assert second.accepted_tick >= first.ready_tick
+    assert second.accepted_tick > 3000
     assert second.latched_tick is not None and second.latched_tick > 3000
-    assert (
-        _native_finish_ticks(outcome.artifacts, worker=second.worker, recipe=CABLE)
-        and min(_native_finish_ticks(outcome.artifacts, worker=second.worker, recipe=CABLE)) > 3000
-    )
+    gear_finishes = _native_finish_ticks(outcome.artifacts, worker=first.worker, recipe=GEAR)
+    assert gear_finishes and min(gear_finishes) < 3000
+    cable_finishes = _native_finish_ticks(outcome.artifacts, worker=second.worker, recipe=CABLE)
+    assert cable_finishes and min(cable_finishes) > 3000
 
     ports = pool_ports_by_name(pool)
     rows = outcome.artifacts.trace.rows
-    cleanup_rows = [row for row in rows if second.accepted_tick <= row.tick < 3000]
-    assert any(_crafter_output_count(row, GEAR) > 0 for row in cleanup_rows)
-    assert all(CABLE not in _port_names(row, ports["recipe_0"]) for row in cleanup_rows)
-    assert all(_port_names(row, ports["recipe_0"]) in (set(), {GEAR}) for row in cleanup_rows)
+    blocked_rows = [row for row in rows if first.latched_tick <= row.tick < 3000]
+    assert blocked_rows
+    assert any(_crafter_output_count(row, GEAR) > 0 for row in blocked_rows)
+    assert all(CABLE not in _port_names(row, ports["recipe_0"]) for row in blocked_rows)
+    assert all(_port_names(row, ports["recipe_0"]) in (set(), {GEAR}) for row in blocked_rows)
+    stock_port = ports["stock"]
+    assert all(item_map_from_row(row, stock_port).get(GEAR, 0) == 0 for row in blocked_rows)
+    assert any(
+        item_map_from_row(row, stock_port).get(GEAR, 0) > 0 for row in rows if row.tick >= 3000
+    )
     final = rows[-1]
     assert _requester_sections_empty(final)
     meta = final.probes["requester_0"]["fields"].get("logistic_sections_meta")
@@ -204,14 +213,20 @@ def test_blocked_output_same_recipe_reuses_trusted_recipe(engine: EngineEnvironm
     first, second = analysis.assignments
     assert first.recipe == second.recipe == GEAR
     assert first.worker == second.worker == 0
-    assert second.accepted_tick < 2500
-    assert second.latched_tick is not None and second.latched_tick < 2500
+    assert first.latched_tick is not None
+    assert first.ready_tick is not None and first.ready_tick > 2500
+    assert second.accepted_tick >= first.ready_tick
+    assert second.accepted_tick > 2500
+    assert second.latched_tick is not None and second.latched_tick > 2500
     ports = pool_ports_by_name(pool)
     rows = outcome.artifacts.trace.rows
-    active_rows = [row for row in rows if second.accepted_tick <= row.tick < 2500]
-    assert any(_crafter_output_count(row, GEAR) > 0 for row in active_rows)
-    assert all("iron-gear-wheel" not in _port_names(row, ports["demand_0"]) for row in active_rows)
-    assert any(_port_names(row, ports["demand_0"]) == {"iron-plate"} for row in active_rows)
+    blocked_rows = [row for row in rows if first.latched_tick <= row.tick < 2500]
+    assert blocked_rows
+    assert any(_crafter_output_count(row, GEAR) > 0 for row in blocked_rows)
+    assert all(_port_names(row, ports["recipe_0"]) in (set(), {GEAR}) for row in rows)
+    assert all("iron-gear-wheel" not in _port_names(row, ports["demand_0"]) for row in blocked_rows)
+    stock_port = ports["stock"]
+    assert all(item_map_from_row(row, stock_port).get(GEAR, 0) == 0 for row in blocked_rows)
     final = rows[-1]
     assert _requester_sections_empty(final)
     assert dict(analysis.final_public_stock) == {
@@ -243,13 +258,14 @@ def test_partial_old_recipe_stack_is_evacuated_before_overlapping_switch(
     # must not request the missing old plate; it clears the recipe, the game moves that plate
     # to the provider, and the worker then latches and runs the belt job with no extra craft.
     rounds = (({"recipe:iron-gear-wheel:normal": 1},), ({"recipe:transport-belt:normal": 1},))
+    inject_tick = 900
     pool, outcome = _preloaded_run(
         engine,
         rounds=rounds,
         case="worker_partial_stack_switch",
         item="iron-plate",
         count=1,
-        tick_index=900,
+        tick_index=inject_tick,
     )
     analysis = analyze_production(
         outcome.artifacts,
@@ -264,17 +280,32 @@ def test_partial_old_recipe_stack_is_evacuated_before_overlapping_switch(
     first, second = analysis.assignments
     assert first.recipe == GEAR and first.native_crafts == 1 and first.extra_crafts == 0
     assert second.recipe == BELT and second.native_crafts == 1 and second.extra_crafts == 0
+    assert first.ready_tick is not None and first.ready_tick > inject_tick
+    assert second.accepted_tick >= first.ready_tick
     assert second.latched_tick is not None
 
     ports = pool_ports_by_name(pool)
     rows = outcome.artifacts.trace.rows
-    cleanup = [row for row in rows if second.accepted_tick <= row.tick < second.latched_tick]
+    cleanup = [row for row in rows if inject_tick <= row.tick < second.accepted_tick]
+    assert cleanup
     assert any(_port_names(row, ports["recipe_0"]) == {GEAR} for row in cleanup)
-    # Clearing the recipe makes recipe_0 empty; the game ejects the partial stack while the
-    # reporter identity stays on the old recipe until the new one latches.
+    # The worker clears the recipe autonomously after the completed assignment. The game ejects
+    # the partial stack before the next offer is accepted, with no cleanup ingredient demand.
     assert any(_port_names(row, ports["recipe_0"]) == set() for row in cleanup)
     assert all(BELT not in _port_names(row, ports["recipe_0"]) for row in cleanup)
     assert all(not _port_names(row, ports["demand_0"]) for row in cleanup)
+    assert any(
+        _probe_inventory_count(row, "machine_0", "crafter_input", "iron-plate") > 0
+        for row in cleanup
+    )
+    latch_rows = [row for row in rows if second.accepted_tick <= row.tick < second.latched_tick]
+    assert latch_rows
+    assert all(_port_names(row, ports["recipe_0"]) == set() for row in latch_rows)
+    assert all(not _port_names(row, ports["demand_0"]) for row in latch_rows)
+    assert all(
+        _probe_inventory_count(row, "machine_0", "crafter_input", "iron-plate") == 0
+        for row in latch_rows
+    )
     gear_finishes = _native_finish_ticks(outcome.artifacts, worker=0, recipe=GEAR)
     assert len(gear_finishes) == 1
     belt_finishes = _native_finish_ticks(outcome.artifacts, worker=0, recipe=BELT)
