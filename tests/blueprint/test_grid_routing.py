@@ -31,3 +31,39 @@ def test_grid_fallback_can_turn_around_a_blocked_straight_lane() -> None:
     assert search_updates[0].completed == 0
     assert search_updates[0].total is not None
     assert "edge 3/9" in (search_updates[0].detail or "")
+
+
+def test_optional_grid_search_limit_forces_fallback_failure_without_changing_default() -> None:
+    source = (0.0, 0.0)
+    target = (30.0, 0.0)
+    occupied = [((half_step / 2, 0.0), (0.5, 0.5), half_step) for half_step in range(3, 58)]
+
+    default = _find_grid_relay_positions(
+        source,
+        target,
+        safe_span=7.0,
+        occupied=occupied,
+        edge_index=3,
+        edge_total=9,
+    )
+    explicit_default = _find_grid_relay_positions(
+        source,
+        target,
+        safe_span=7.0,
+        occupied=occupied,
+        edge_index=3,
+        edge_total=9,
+        search_expansion_limit=400_000,
+    )
+    limited = _find_grid_relay_positions(
+        source,
+        target,
+        safe_span=7.0,
+        occupied=occupied,
+        edge_index=3,
+        edge_total=9,
+        search_expansion_limit=1,
+    )
+    assert default is not None
+    assert explicit_default == default
+    assert limited is None

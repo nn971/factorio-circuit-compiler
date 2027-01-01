@@ -45,6 +45,27 @@ RESEARCH: tuple[str, ...] = (
 DEFAULT_MAX_BATCH_CRAFTS: int = 128
 DEFAULT_MAX_ROWS: int = 120_000
 DEFAULT_ROUND_SETTLE_TICKS: int = 4
+I32_MAX: int = 2**31 - 1
+
+#: Measured Factorio 2.1.28 production-pool completion path latencies by pool size. The native
+#: machine probe changes on the finish tick; the compiled reporter/bus public Event, the
+#: per-worker cumulative total and the shared cumulative total report it at these exact
+#: offsets. The module phases depend on the number of composed reporters, so one-, two- and
+#: four-worker pools are measured separately instead of assuming one latency for every tile.
+COMPLETION_PATH_LATENCIES: Mapping[int, tuple[int, int, int]] = {
+    1: (6, 8, 8),
+    2: (8, 8, 10),
+    4: (10, 8, 12),
+}
+
+
+def _completion_path_latencies(worker_count: int) -> tuple[int, int, int]:
+    try:
+        return COMPLETION_PATH_LATENCIES[worker_count]
+    except KeyError as exc:
+        raise ValueError(
+            f"no measured completion path latency for a {worker_count}-worker pool"
+        ) from exc
 
 
 class ProductionStall(RuntimeError):
@@ -98,7 +119,7 @@ def production_probe_specs(pool: WorkerPoolBlueprint) -> list[dict[str, object]]
                 {
                     "name": f"requester_{index}",
                     "entity": pool.requester_entities[index],
-                    "fields": ["logistic_sections_meta"],
+                    "fields": ["logistic_sections_meta", "logistic_sections"],
                     "inventories": ["chest"],
                 },
                 {
@@ -164,15 +185,74 @@ def job_offer(job: MallJob) -> dict[str, int]:
 def offer_crafts(offer: Mapping[str, int]) -> int:
     if len(offer) != 1:
         raise ValueError("an offered job must carry exactly one recipe lane")
-    return int(next(iter(offer.values())))
+    value = next(iter(offer.values()))
+    if type(value) is not int or value <= 0:
+        raise ValueError("an offered craft count must be a positive integer")
+    if value > I32_MAX:
+        raise ValueError("an offered craft count exceeds the signed 32-bit circuit range")
+    return value
 
 
 def offer_recipe(offer: Mapping[str, int]) -> str:
     key = next(iter(offer))
-    kind, name, quality = key.split(":")
+    parts = key.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"unsupported offer key {key!r}")
+    kind, name, quality = parts
     if kind != "recipe" or quality != "normal":
         raise ValueError(f"unsupported offer key {key!r}")
     return name
+
+
+def validate_production_rounds(rounds: Sequence[Sequence[Mapping[str, int]]]) -> None:
+    """Validate production offers before any engine launch or trace audit.
+
+    The generic fixture format intentionally accepts arbitrary signal keys and positive counts.
+    The production boundary is stricter: one normal-quality recipe lane per offer, a recipe from
+    the reference catalogue, positive integral crafts and every immediately derived item count
+    (ingredients and product) inside signed 32-bit circuit range. Cumulative crafts per recipe
+    are also bounded because the completion bus accumulates them in one lane.
+    """
+
+    totals: dict[str, int] = {}
+    for round_index, round_offers in enumerate(rounds, start=1):
+        for offer_index, offer in enumerate(round_offers, start=1):
+            if not isinstance(offer, Mapping) or len(offer) != 1:
+                raise ValueError(
+                    f"round {round_index} offer {offer_index} must carry exactly one recipe lane"
+                )
+            key, count = next(iter(offer.items()))
+            if not isinstance(key, str):
+                raise ValueError(f"round {round_index} offer {offer_index} key must be a string")
+            crafts = offer_crafts(offer)
+            recipe_name = offer_recipe(offer)
+            try:
+                recipe = CATALOG.recipe_named(recipe_name)
+            except KeyError as exc:
+                raise ValueError(
+                    f"round {round_index} offer {offer_index} names unknown recipe {recipe_name!r}"
+                ) from exc
+            for item, amount in recipe.ingredients.items():
+                if amount.denominator != 1:
+                    raise ValueError(f"recipe {recipe_name!r} ingredient {item!r} is not integral")
+                if crafts * int(amount) > I32_MAX:
+                    raise ValueError(
+                        f"round {round_index} offer {offer_index} ingredient product for "
+                        f"{item!r} exceeds the signed 32-bit circuit range"
+                    )
+            if recipe.product_amount.denominator != 1:
+                raise ValueError(f"recipe {recipe_name!r} product amount is not integral")
+            if crafts * int(recipe.product_amount) > I32_MAX:
+                raise ValueError(
+                    f"round {round_index} offer {offer_index} product count exceeds the "
+                    "signed 32-bit circuit range"
+                )
+            totals[recipe_name] = totals.get(recipe_name, 0) + crafts
+            if totals[recipe_name] > I32_MAX:
+                raise ValueError(
+                    f"cumulative crafts for recipe {recipe_name!r} exceed the signed "
+                    "32-bit circuit range"
+                )
 
 
 def build_production_fixture(
@@ -186,7 +266,11 @@ def build_production_fixture(
     robots: int = ROBOT_COUNT,
     record_rows: int = DEFAULT_MAX_ROWS,
     round_settle_ticks: int = DEFAULT_ROUND_SETTLE_TICKS,
+    round_slot_reuse: bool = False,
+    research: Sequence[str] = RESEARCH,
+    power: bool = False,
 ) -> Fixture:
+    validate_production_rounds(rounds)
     return make_fixture(
         case=case,
         run_id=run_id,
@@ -199,12 +283,13 @@ def build_production_fixture(
         deadline_ticks=record_rows + 2_000,
         probes=production_probe_specs(pool),
         actions=production_actions(pool, initial_stock=initial_stock, robots=robots),
-        research=RESEARCH,
-        power=False,
+        research=research,
+        power=power,
         rounds=rounds,
         early_finish=True,
         round_settle_ticks=round_settle_ticks,
         worker_count=len(pool.machine_entities),
+        round_slot_reuse=round_slot_reuse,
     )
 
 
@@ -459,6 +544,24 @@ def run_production(
 
 
 @dataclass(frozen=True, slots=True)
+class AssignmentRecord:
+    """One accepted recipe-craft job, kept separately even for repeated recipes."""
+
+    round: int
+    offer: int
+    worker: int
+    recipe: str
+    assigned_crafts: int
+    accepted_tick: int
+    ready_tick: int | None
+    latched_tick: int | None
+    native_crafts: int
+    extra_crafts: int
+    shortage_crafts: int
+    extra: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
 class ProductionAnalysis:
     rounds: tuple[tuple[Mapping[str, int], ...], ...]
     accepted_crafts: Mapping[str, int]
@@ -474,6 +577,10 @@ class ProductionAnalysis:
     elapsed_ticks: int
     per_assignment_actual: tuple[Mapping[str, int], ...]
     per_assignment_extra: tuple[Mapping[str, int], ...]
+    per_assignment_shortage: tuple[int, ...]
+    assignments: tuple[AssignmentRecord, ...]
+    excess_crafts: Mapping[str, int]
+    shortage_crafts: Mapping[str, int]
     round_boundary_stocks: tuple[Mapping[str, int], ...]
     round_boundary_crafts: tuple[Mapping[str, int], ...]
     final_machines: tuple[Mapping[str, object], ...]
@@ -514,6 +621,449 @@ def _add_items(target: dict[str, int], extra: Mapping[str, int]) -> None:
         target[item] = target.get(item, 0) + int(count)
 
 
+def _strict_recipe_map(signals: Mapping[str, int]) -> dict[str, int]:
+    result: dict[str, int] = {}
+    for key, count in signals.items():
+        parts = key.split(":")
+        if len(parts) != 3:
+            raise AssertionError(f"unexpected completion signal key {key!r}")
+        kind, name, quality = parts
+        if kind != "recipe" or quality != "normal":
+            raise AssertionError(f"unexpected completion signal key {key!r}")
+        if count <= 0:
+            raise AssertionError(f"completion signal {key!r} has nonpositive count {count}")
+        result[name] = result.get(name, 0) + int(count)
+    return result
+
+
+def _native_completion_events(
+    rows: Sequence[Any],
+    worker_count: int,
+) -> list[tuple[int, int, str, int]]:
+    events: list[tuple[int, int, str, int]] = []
+    for worker in range(worker_count):
+        previous: int | None = None
+        for row in rows:
+            probe = cast(Mapping[str, object], row.probes[f"machine_{worker}"])
+            fields = cast(Mapping[str, object], probe.get("fields", {}))
+            value = fields.get("products_finished")
+            if not isinstance(value, (int, float)):
+                raise AssertionError(
+                    f"machine_{worker} products_finished probe missing at tick {row.tick}"
+                )
+            current = int(value)
+            if previous is None:
+                previous = current
+                continue
+            if current < previous:
+                raise AssertionError(
+                    f"machine_{worker} products_finished decreased at tick {row.tick}: "
+                    f"{previous} -> {current}"
+                )
+            delta = current - previous
+            previous = current
+            if delta == 0:
+                continue
+            recipe = fields.get("recipe")
+            if not isinstance(recipe, str) or not recipe or recipe.startswith("<"):
+                raise AssertionError(
+                    f"machine_{worker} completed at tick {row.tick} without a recipe"
+                )
+            events.append((int(row.tick), worker, recipe, delta))
+    return events
+
+
+def _observe_completion_streams(
+    rows: Sequence[Any],
+    ports: Mapping[str, PortBinding],
+    worker_count: int,
+    native_events: Sequence[tuple[int, int, str, int]],
+) -> None:
+    event_latency, local_latency, total_latency = _completion_path_latencies(worker_count)
+    finished_port = ports["finished"]
+    finished_valid_port = ports["finished_valid"]
+    public: dict[int, dict[str, int]] = {}
+    for row in rows:
+        tick = int(row.tick)
+        valid = scalar_value(
+            observed_port_map(row, "output", finished_valid_port),
+            finished_valid_port,
+        )
+        payload = _strict_recipe_map(observed_port_map(row, "output", finished_port))
+        if valid not in (0, 1):
+            raise AssertionError(
+                f"public completion validity at tick {tick} is {valid}, expected a one-tick token"
+            )
+        if valid:
+            if not payload:
+                raise AssertionError(
+                    f"public completion Event has validity but an empty payload at tick {tick}"
+                )
+            public[tick] = payload
+        elif payload:
+            raise AssertionError(
+                f"public completion Event has payload {payload} without validity at tick {tick}"
+            )
+
+    previous_local: dict[int, dict[str, int]] = {worker: {} for worker in range(worker_count)}
+    local: dict[int, dict[int, dict[str, int]]] = {}
+    for row in rows:
+        tick = int(row.tick)
+        for worker in range(worker_count):
+            current = _strict_recipe_map(
+                observed_port_map(row, "output", ports[f"completed_{worker}"])
+            )
+            delta: dict[str, int] = {}
+            for recipe in set(current) | set(previous_local[worker]):
+                change = current.get(recipe, 0) - previous_local[worker].get(recipe, 0)
+                if change < 0:
+                    raise AssertionError(
+                        f"local completion total for worker {worker} decreased at tick {tick}: "
+                        f"{recipe} from {previous_local[worker].get(recipe, 0)} to "
+                        f"{current.get(recipe, 0)}"
+                    )
+                if change:
+                    delta[recipe] = change
+            if delta:
+                local.setdefault(tick, {})[worker] = delta
+            previous_local[worker] = current
+
+    previous_total: dict[str, int] = {}
+    total: dict[int, dict[str, int]] = {}
+    for row in rows:
+        tick = int(row.tick)
+        current = _strict_recipe_map(observed_port_map(row, "output", ports["finished_total"]))
+        delta = {}
+        for recipe in set(current) | set(previous_total):
+            change = current.get(recipe, 0) - previous_total.get(recipe, 0)
+            if change < 0:
+                raise AssertionError(
+                    f"shared completion total decreased at tick {tick}: {recipe} from "
+                    f"{previous_total.get(recipe, 0)} to {current.get(recipe, 0)}"
+                )
+            if change:
+                delta[recipe] = change
+        if delta:
+            total[tick] = delta
+        previous_total = current
+
+    expected_public: dict[int, dict[str, int]] = {}
+    expected_local: dict[int, dict[int, dict[str, int]]] = {}
+    expected_total: dict[int, dict[str, int]] = {}
+    for tick, worker, recipe, count in native_events:
+        public_tick = tick + event_latency
+        local_tick = tick + local_latency
+        total_tick = tick + total_latency
+        expected_public.setdefault(public_tick, {})[recipe] = (
+            expected_public.get(public_tick, {}).get(recipe, 0) + count
+        )
+        expected_local.setdefault(local_tick, {}).setdefault(worker, {})[recipe] = (
+            expected_local.get(local_tick, {}).get(worker, {}).get(recipe, 0) + count
+        )
+        expected_total.setdefault(total_tick, {})[recipe] = (
+            expected_total.get(total_tick, {}).get(recipe, 0) + count
+        )
+
+    def native_context(tick: int, latency: int) -> list[tuple[int, int, str, int]]:
+        return [event for event in native_events if event[0] == tick - latency]
+
+    for tick in sorted(set(expected_public) | set(public)):
+        if expected_public.get(tick, {}) != public.get(tick, {}):
+            raise AssertionError(
+                f"public completion Event mismatch at tick {tick}: expected "
+                f"{dict(sorted(expected_public.get(tick, {}).items()))}, observed "
+                f"{dict(sorted(public.get(tick, {}).items()))}; native completions at tick "
+                f"{tick - event_latency}: {native_context(tick, event_latency)}"
+            )
+    for tick in sorted(set(expected_local) | set(local)):
+        expected_at_tick = expected_local.get(tick, {})
+        observed_at_tick = local.get(tick, {})
+        if expected_at_tick == observed_at_tick:
+            continue
+        for worker in sorted(set(expected_at_tick) | set(observed_at_tick)):
+            expected_worker = expected_at_tick.get(worker, {})
+            observed_worker = observed_at_tick.get(worker, {})
+            if expected_worker != observed_worker:
+                raise AssertionError(
+                    f"per-worker completion total mismatch at tick {tick} for worker "
+                    f"{worker}: expected {expected_worker}, observed {observed_worker}; native "
+                    f"completions at tick {tick - local_latency}: "
+                    f"{native_context(tick, local_latency)}"
+                )
+    for tick in sorted(set(expected_total) | set(total)):
+        if expected_total.get(tick, {}) != total.get(tick, {}):
+            raise AssertionError(
+                f"shared completion total mismatch at tick {tick}: expected "
+                f"{dict(sorted(expected_total.get(tick, {}).items()))}, observed "
+                f"{dict(sorted(total.get(tick, {}).items()))}; native completions at tick "
+                f"{tick - total_latency}: {native_context(tick, total_latency)}"
+            )
+
+
+@dataclass(slots=True)
+class _AssignmentState:
+    round: int
+    offer: int
+    worker: int
+    recipe: str
+    assigned: int
+    receipt_row: int
+    receipt_tick: int
+    ready_tick: int | None = None
+    latched_tick: int | None = None
+    idle_row: int | None = None
+    native_by_recipe: dict[str, int] = field(default_factory=dict)
+
+
+def _audit_assignments(
+    rows: Sequence[Any],
+    ports: Mapping[str, PortBinding],
+    worker_count: int,
+    rounds: Sequence[Sequence[Mapping[str, int]]],
+    native_events: Sequence[tuple[int, int, str, int]],
+) -> tuple[list[AssignmentRecord], dict[str, int], dict[str, int]]:
+    offers = [
+        (round_index, offer_index, offer_recipe(offer), offer_crafts(offer))
+        for round_index, round_offers in enumerate(rounds, start=1)
+        for offer_index, offer in enumerate(round_offers, start=1)
+    ]
+    accepted_series: list[list[int]] = []
+    ready_series: list[list[int]] = []
+    for worker in range(worker_count):
+        accepted_series.append(
+            [
+                scalar_value(
+                    observed_port_map(row, "output", ports[f"accepted_{worker}"]),
+                    ports[f"accepted_{worker}"],
+                )
+                for row in rows
+            ]
+        )
+        ready_series.append(
+            [
+                scalar_value(
+                    observed_port_map(row, "output", ports[f"ready_{worker}"]),
+                    ports[f"ready_{worker}"],
+                )
+                for row in rows
+            ]
+        )
+
+    receipts: list[tuple[int, int, int]] = []
+    for row_index, row in enumerate(rows):
+        tick = int(row.tick)
+        for worker in range(worker_count):
+            value = accepted_series[worker][row_index]
+            if value not in (0, 1):
+                raise AssertionError(
+                    f"worker {worker} accepted receipt at tick {tick} is {value}, expected 0 or 1"
+                )
+            prior = accepted_series[worker][row_index - 1] if row_index else 0
+            if value and not prior:
+                if ready_series[worker][row_index] <= 0:
+                    raise AssertionError(
+                        f"worker {worker} accepted a job at tick {tick} while not ready"
+                    )
+                owner = scalar_value(
+                    observed_port_map(row, "output", ports["owner"]),
+                    ports["owner"],
+                )
+                if owner != worker + 1:
+                    raise AssertionError(
+                        f"worker {worker} accepted at tick {tick} but dispatcher owner was {owner}"
+                    )
+                receipts.append((tick, row_index, worker))
+    receipts.sort(key=lambda item: (item[0], item[2]))
+    if len(receipts) != len(offers):
+        raise AssertionError(
+            f"expected {len(offers)} unique receipt edges, observed {len(receipts)} at ticks "
+            f"{[tick for tick, _row, _worker in receipts]}"
+        )
+    receipt_ticks = [tick for tick, _row, _worker in receipts]
+    if len(set(receipt_ticks)) != len(receipt_ticks):
+        raise AssertionError(
+            f"multiple workers acknowledged an offer on the same tick: {receipt_ticks}"
+        )
+
+    states = [
+        _AssignmentState(
+            round=round_index,
+            offer=offer_index,
+            worker=worker,
+            recipe=recipe,
+            assigned=crafts,
+            receipt_row=row_index,
+            receipt_tick=tick,
+        )
+        for (round_index, offer_index, recipe, crafts), (tick, row_index, worker) in zip(
+            offers, receipts, strict=True
+        )
+    ]
+    by_worker: dict[int, list[_AssignmentState]] = {worker: [] for worker in range(worker_count)}
+    for state in states:
+        by_worker[state.worker].append(state)
+
+    for worker, entries in by_worker.items():
+        entries.sort(key=lambda state: state.receipt_row)
+        for position, state in enumerate(entries):
+            next_receipt_row = (
+                entries[position + 1].receipt_row if position + 1 < len(entries) else None
+            )
+            release_row = next(
+                (
+                    row_index
+                    for row_index in range(state.receipt_row + 1, len(rows))
+                    if accepted_series[worker][row_index] == 0
+                ),
+                None,
+            )
+            if next_receipt_row is not None and (
+                release_row is None or release_row >= next_receipt_row
+            ):
+                raise AssertionError(
+                    f"worker {worker} received another job at tick "
+                    f"{rows[next_receipt_row].tick} before releasing the receipt from tick "
+                    f"{state.receipt_tick}"
+                )
+            search_end = next_receipt_row if next_receipt_row is not None else len(rows)
+            if release_row is not None:
+                for row_index in range(release_row, search_end):
+                    if ready_series[worker][row_index] > 0:
+                        state.idle_row = row_index
+                        state.ready_tick = int(rows[row_index].tick)
+                        break
+            if (
+                state.idle_row is not None
+                and next_receipt_row is not None
+                and next_receipt_row < state.idle_row
+            ):
+                raise AssertionError(
+                    f"worker {worker} accepted a second job at tick "
+                    f"{rows[next_receipt_row].tick} before returning ready at tick "
+                    f"{state.ready_tick}"
+                )
+
+            witness_end = (
+                state.idle_row + 1
+                if state.idle_row is not None
+                else next_receipt_row
+                if next_receipt_row is not None
+                else len(rows)
+            )
+            witnessed = False
+            for row_index in range(state.receipt_row, min(witness_end, len(rows))):
+                row = rows[row_index]
+                recipe_map = _strict_recipe_map(
+                    observed_port_map(row, "output", ports[f"recipe_{worker}"])
+                )
+                remaining_map = _strict_recipe_map(
+                    observed_port_map(row, "output", ports[f"remaining_work_{worker}"])
+                )
+                if recipe_map == {state.recipe: 1} and remaining_map == {
+                    state.recipe: state.assigned
+                }:
+                    state.latched_tick = int(row.tick)
+                    witnessed = True
+                    break
+            if not witnessed:
+                raise AssertionError(
+                    f"worker {worker} did not expose captured recipe {state.recipe!r} and "
+                    f"count {state.assigned} for round {state.round} offer {state.offer}"
+                )
+
+            if state.idle_row is not None:
+                idle_tick = int(rows[state.idle_row].tick)
+                produced = sum(
+                    count
+                    for tick, event_worker, recipe, count in native_events
+                    if event_worker == worker
+                    and recipe == state.recipe
+                    and state.receipt_tick <= tick < idle_tick
+                )
+                if produced < state.assigned:
+                    raise AssertionError(
+                        f"worker {worker} released early at tick {idle_tick}: round "
+                        f"{state.round} offer {state.offer} assigned {state.assigned}, native "
+                        f"{produced}"
+                    )
+
+    for tick, worker, recipe, count in native_events:
+        entries = by_worker[worker]
+        active_index = next(
+            (
+                index
+                for index, state in enumerate(entries)
+                if state.receipt_tick <= tick
+                and (state.ready_tick is None or tick < state.ready_tick)
+            ),
+            None,
+        )
+        if active_index is None:
+            raise AssertionError(
+                f"unassigned native completion at tick {tick}: worker {worker} produced "
+                f"{recipe} while no assignment was active"
+            )
+        active = entries[active_index]
+        if recipe == active.recipe:
+            active.native_by_recipe[recipe] = active.native_by_recipe.get(recipe, 0) + count
+            continue
+        previous = entries[active_index - 1] if active_index > 0 else None
+        if previous is not None and previous.recipe == recipe:
+            previous.native_by_recipe[recipe] = previous.native_by_recipe.get(recipe, 0) + count
+            continue
+        raise AssertionError(
+            f"unassigned native completion at tick {tick}: worker {worker} produced {recipe} "
+            f"while active assignment was {active.recipe} (round {active.round} offer "
+            f"{active.offer})"
+        )
+
+    records: list[AssignmentRecord] = []
+    excess: dict[str, int] = {}
+    shortage: dict[str, int] = {}
+    for state in states:
+        native = state.native_by_recipe.get(state.recipe, 0)
+        extra = max(0, native - state.assigned)
+        missing = max(0, state.assigned - native)
+        if extra:
+            excess[state.recipe] = excess.get(state.recipe, 0) + extra
+        if missing:
+            shortage[state.recipe] = shortage.get(state.recipe, 0) + missing
+        records.append(
+            AssignmentRecord(
+                round=state.round,
+                offer=state.offer,
+                worker=state.worker,
+                recipe=state.recipe,
+                assigned_crafts=state.assigned,
+                accepted_tick=state.receipt_tick,
+                ready_tick=state.ready_tick,
+                latched_tick=state.latched_tick,
+                native_crafts=native,
+                extra_crafts=extra,
+                shortage_crafts=missing,
+                extra={state.recipe: extra} if extra else {},
+            )
+        )
+    return records, excess, shortage
+
+
+def _peak_concurrent_workers(
+    rows: Sequence[Any],
+    records: Sequence[AssignmentRecord],
+) -> int:
+    peak = 0
+    for row in rows:
+        tick = int(row.tick)
+        active = sum(
+            1
+            for record in records
+            if record.accepted_tick <= tick
+            and (record.ready_tick is None or tick < record.ready_tick)
+        )
+        peak = max(peak, active)
+    return peak
+
+
 def analyze_production(
     artifacts: RunArtifacts,
     rounds: Sequence[Sequence[Mapping[str, int]]],
@@ -523,6 +1073,7 @@ def analyze_production(
 ) -> ProductionAnalysis:
     """Independently audit offers, per-worker completions, public stock and item conservation."""
 
+    validate_production_rounds(rounds)
     ports = pool_ports_by_name(pool)
     rows = artifacts.trace.rows
     if not rows:
@@ -534,7 +1085,6 @@ def analyze_production(
     stock_port = ports["stock"]
     finished_total_port = ports["finished_total"]
     final_public_stock = item_map_from_row(final_row, stock_port)
-    actual_crafts = recipe_map_from_row(final_row, finished_total_port)
     round_boundary_stocks = tuple(
         item_map_from_row(boundary, stock_port) for boundary in boundaries
     )
@@ -542,97 +1092,29 @@ def analyze_production(
         recipe_map_from_row(boundary, finished_total_port) for boundary in boundaries
     )
 
+    worker_count = len(pool.machine_entities)
     accepted_crafts: dict[str, int] = {}
     accepted_jobs = 0
-    per_assignment_actual: list[dict[str, int]] = []
-    per_assignment_extra: list[dict[str, int]] = []
-
-    worker_count = len(pool.machine_entities)
-    completed_ports = [ports[f"completed_{index}"] for index in range(worker_count)]
-    ready_ports = [ports[f"ready_{index}"] for index in range(worker_count)]
-    accepted_ports = [ports[f"accepted_{index}"] for index in range(worker_count)]
-    owner_port = ports["owner"]
-    completed_previous: dict[int, dict[str, int]] = {index: {} for index in range(worker_count)}
-    assignment_rows: list[tuple[int, int, int, Mapping[str, int]]] = []
-
-    for round_index, round_offers in enumerate(rounds, start=1):
+    for round_offers in rounds:
         for offer in round_offers:
             accepted_jobs += 1
             recipe = offer_recipe(offer)
             accepted_crafts[recipe] = accepted_crafts.get(recipe, 0) + offer_crafts(offer)
-        # Locate each offer's accepted receipt and its anonymous owner.
-        for offer_index, offer in enumerate(round_offers, start=1):
-            accepted_row = None
-            for row in rows:
-                sequence = row.raw.get("sequence")
-                if not isinstance(sequence, Mapping):
-                    continue
-                if sequence.get("round") != round_index:
-                    continue
-                if sequence.get("offer") != offer_index:
-                    continue
-                if sequence.get("phase") != "offer_accept":
-                    continue
-                accepted_value = scalar_value(
-                    observed_port_map(row, "output", ports["accepted"]), ports["accepted"]
-                )
-                if accepted_value >= 1:
-                    accepted_row = row
-                    break
-            if accepted_row is None:
-                raise AssertionError(f"round {round_index} offer {offer_index} was never accepted")
-            owner = scalar_value(observed_port_map(accepted_row, "output", owner_port), owner_port)
-            if owner < 1 or owner > worker_count:
-                raise AssertionError(f"accepted owner {owner} is outside 1..{worker_count}")
-            assignment_rows.append((round_index, offer_index, owner - 1, offer))
-        boundary = boundaries[round_index - 1]
-        round_actual: dict[str, int] = {}
-        round_extra: dict[str, int] = {}
-        assigned_by_worker = {index: 0 for index in range(worker_count)}
-        assigned_recipe_by_worker: dict[int, str] = {}
-        for r_index, _offer_index, owner, offer in assignment_rows:
-            if r_index == round_index:
-                assigned_by_worker[owner] += offer_crafts(offer)
-                assigned_recipe_by_worker[owner] = offer_recipe(offer)
-        for worker in range(worker_count):
-            current = recipe_map_from_row(boundary, completed_ports[worker])
-            previous = completed_previous[worker]
-            delta: dict[str, int] = {}
-            for recipe in set(current) | set(previous):
-                change = current.get(recipe, 0) - previous.get(recipe, 0)
-                if change:
-                    delta[recipe] = change
-            for recipe, count in delta.items():
-                round_actual[recipe] = round_actual.get(recipe, 0) + count
-            assigned = assigned_by_worker[worker]
-            actual = sum(delta.values())
-            expected_recipe = assigned_recipe_by_worker.get(worker)
-            extra_value = actual - assigned
-            if extra_value:
-                key = expected_recipe or "<idle>"
-                round_extra[key] = round_extra.get(key, 0) + extra_value
-            completed_previous[worker] = current
-        per_assignment_actual.append(round_actual)
-        per_assignment_extra.append(round_extra)
 
-    # Concurrency: after the first worker receipt, count workers that are not ready.
-    peak = 0
-    started = False
-    for row in rows:
-        if not started:
-            if any(
-                scalar_value(observed_port_map(row, "output", accepted_ports[i]), accepted_ports[i])
-                for i in range(worker_count)
-            ):
-                started = True
-            else:
-                continue
-        busy = sum(
-            1
-            for i in range(worker_count)
-            if scalar_value(observed_port_map(row, "output", ready_ports[i]), ready_ports[i]) == 0
-        )
-        peak = max(peak, busy)
+    native_events = _native_completion_events(rows, worker_count)
+    _observe_completion_streams(rows, ports, worker_count, native_events)
+    records, excess_crafts, shortage_crafts = _audit_assignments(
+        rows, ports, worker_count, rounds, native_events
+    )
+    actual_crafts: dict[str, int] = {}
+    for _tick, _worker, recipe, count in native_events:
+        actual_crafts[recipe] = actual_crafts.get(recipe, 0) + count
+    per_assignment_actual = tuple(
+        {record.recipe: record.native_crafts} if record.native_crafts else {} for record in records
+    )
+    per_assignment_extra = tuple(record.extra for record in records)
+    per_assignment_shortage = tuple(record.shortage_crafts for record in records)
+    peak = _peak_concurrent_workers(rows, records)
 
     # Final system inventory: public logistic stock plus machine buffers and inserter hands.
     system_items = dict(final_public_stock)
@@ -706,8 +1188,12 @@ def analyze_production(
         peak_concurrent_workers=peak,
         elapsed_rows=len(rows),
         elapsed_ticks=int(final_row.tick) - int(rows[0].tick),
-        per_assignment_actual=tuple(per_assignment_actual),
-        per_assignment_extra=tuple(per_assignment_extra),
+        per_assignment_actual=per_assignment_actual,
+        per_assignment_extra=per_assignment_extra,
+        per_assignment_shortage=per_assignment_shortage,
+        assignments=tuple(records),
+        excess_crafts=excess_crafts,
+        shortage_crafts=shortage_crafts,
         round_boundary_stocks=round_boundary_stocks,
         round_boundary_crafts=round_boundary_crafts,
         final_machines=tuple(final_machines),
@@ -768,6 +1254,7 @@ __all__ = [
     "offer_crafts",
     "offer_recipe",
     "observation_is_quiescent",
+    "I32_MAX",
     "pool_ports_by_name",
     "production_actions",
     "production_probe_specs",
@@ -775,4 +1262,5 @@ __all__ = [
     "recipe_map_from_row",
     "round_complete_rows",
     "run_production",
+    "validate_production_rounds",
 ]

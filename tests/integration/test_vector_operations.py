@@ -249,3 +249,56 @@ def test_any_wildcard_presence_matches_engine_condition_semantics() -> None:
     assert trace[2] == (0, 1)
     assert trace[3] == (1, 0)
     assert trace[4] == (0, 0)
+
+
+def test_each_plus_zero_fixed_output_sums_present_lanes() -> None:
+    from factorio_circuit.ir.physical import ArithmeticCombinator, Operand, WireColor
+    from factorio_circuit.simulate.physical import _eval_arithmetic
+
+    entity = ArithmeticCombinator(
+        1,
+        "+",
+        Operand(each=True),
+        Operand(constant=0),
+        False,
+        SignalId("virtual", "signal-A"),
+    )
+
+    def reduce(values: dict[SignalId, int]) -> dict[SignalId, int]:
+        return _eval_arithmetic(entity, {WireColor.RED: values, WireColor.GREEN: {}})
+
+    output = SignalId("virtual", "signal-A")
+    assert reduce({}) == {}
+    assert reduce({IRON: 5}) == {output: 5}
+    assert reduce({IRON: 5, COPPER: 3}) == {output: 8}
+    assert reduce({IRON: -5, COPPER: 3}) == {output: -2}
+    assert reduce({IRON: 5, COPPER: -5}) == {}
+
+
+def test_wildcard_conditions_handle_empty_and_cancelling_networks() -> None:
+    from factorio_circuit.ir.physical import Operand, WireColor
+    from factorio_circuit.simulate.physical import _decider_conditions_match
+    from factorio_circuit.target.factorio.signals import SIGNAL_ANYTHING, SIGNAL_EVERYTHING
+
+    def matches(signal: SignalId, inputs) -> bool:
+        return _decider_conditions_match(
+            [
+                (
+                    "!=",
+                    Operand(signal=signal, networks=(WireColor.RED, WireColor.GREEN)),
+                    Operand(constant=0),
+                    None,
+                )
+            ],
+            inputs,
+        )
+
+    empty = {WireColor.RED: {}, WireColor.GREEN: {}}
+    assert matches(SIGNAL_ANYTHING, empty) is False
+    assert matches(SIGNAL_EVERYTHING, empty) is True
+    cancelled = {WireColor.RED: {IRON: 5}, WireColor.GREEN: {IRON: -5}}
+    assert matches(SIGNAL_ANYTHING, cancelled) is False
+    assert matches(SIGNAL_EVERYTHING, cancelled) is True
+    mixed = {WireColor.RED: {IRON: 5}, WireColor.GREEN: {COPPER: -5}}
+    assert matches(SIGNAL_ANYTHING, mixed) is True
+    assert matches(SIGNAL_EVERYTHING, mixed) is True

@@ -284,3 +284,38 @@ def test_split_feed_passive_provider_and_trash_are_opt_in() -> None:
     assert requester["request_filters"] == {"trash_not_requested": True}
     assert provider["name"] == "passive-provider-chest"
     assert "request_filters" not in _one(_entities(default), "requester-chest")
+
+
+def test_split_feed_feeder_hand_readback_is_opt_in() -> None:
+    device = AssemblerDevice(
+        separate_feed_enable=True,
+        read_contents=True,
+        read_feeder_hand=True,
+        provider_prototype="passive-provider-chest",
+    ).build()
+    assert device.protocol.name == "assembler-v5-feeder-hand"
+    assert [port.name for port in device.protocol.ports] == [
+        "recipe",
+        "enable",
+        "feeder_enable",
+        "requester_demand",
+        "ingredients",
+        "requester_contents",
+        "provider_contents",
+        "working",
+        "finished",
+        "feeder_contents",
+    ]
+    port = device.port("feeder_contents")
+    assert port.endpoint.entity_number == 28
+    assert port.endpoint.connector_id == 1
+    assert port.endpoint.wire is WireColor.RED
+    feeder = _described(_entities(device), "requester -> assembler feeder")[0]
+    behavior = feeder["control_behavior"]
+    assert isinstance(behavior, dict)
+    assert behavior["output_networks"] == {"red": True, "green": False}
+    assert behavior["circuit_read_hand_contents"] is True
+    assert behavior["circuit_hand_read_mode"] == 1
+
+    with pytest.raises(ValueError, match="separate_feed_enable"):
+        AssemblerDevice(read_feeder_hand=True)

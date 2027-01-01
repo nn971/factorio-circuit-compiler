@@ -209,6 +209,7 @@ def make_fixture(
     early_finish: bool = False,
     round_settle_ticks: int = 0,
     worker_count: int = 0,
+    round_slot_reuse: bool = False,
 ) -> Fixture:
     entities, wires = blueprint_metadata(blueprint)
     total_rows = record_rows if record_rows is not None else len(schedule) + 1
@@ -255,6 +256,7 @@ def make_fixture(
         early_finish=early_finish,
         round_settle_ticks=round_settle_ticks,
         worker_count=worker_count,
+        round_slot_reuse=round_slot_reuse,
     )
     return fixture
 

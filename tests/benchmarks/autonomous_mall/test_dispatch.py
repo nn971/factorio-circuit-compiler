@@ -126,6 +126,27 @@ def test_worker_pool_layouts_are_generated_and_independently_verified() -> None:
                 tuple(sorted((entity.x - machine.x, entity.y - machine.y) for entity in related))
             )
         assert all(layout == relative[0] for layout in relative)
+        # Every substation needs an energy interface inside its measured nine-tile supply
+        # square. One source may feed several substations; inter-substation power wires are not
+        # assumed in the headless fixture.
+        substations = [entity for entity in entities if entity.name == "substation"]
+        sources = [entity for entity in entities if entity.name == "electric-energy-interface"]
+        assert substations and sources
+        for substation in substations:
+            assert any(
+                abs(substation.x - source.x) <= 9.0 and abs(substation.y - source.y) <= 9.0
+                for source in sources
+            ), f"{count}-worker substation at ({substation.x}, {substation.y}) has no source"
+        uncovered = [
+            entity
+            for entity in entities
+            if entity.name not in ("substation", "electric-energy-interface")
+            and not any(
+                abs(entity.x - substation.x) <= 8.5 and abs(entity.y - substation.y) <= 8.5
+                for substation in substations
+            )
+        ]
+        assert not uncovered, f"{count}-worker pool has uncovered entities: {uncovered[:5]}"
         print(
             f"{count}-worker pool: entities={len(entities)} "
             f"controller_ports={len(pool.controller_ports)} "

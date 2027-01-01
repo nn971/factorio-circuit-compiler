@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from factorio_circuit.devices._blueprint import encode_blueprint
 from tests.in_game.j3_support import j3_blueprint, j3_ports, j3_probes
 from tools.factorio_test.archive import EngineEnvironment
 from tools.factorio_test.blueprints import make_fixture
 from tools.factorio_test.compare import observed_port_map, scalar_value
+from tools.factorio_test.fixture import PortBinding, SignalRef
 from tools.factorio_test.launcher import new_run_id, run_fixture
 
 pytestmark = pytest.mark.acceptance
@@ -165,3 +167,77 @@ def test_continuous_enable_emits_single_tick_native_finish_pulses(
         assert products[index] >= 1
     increments = sum(1 for i in range(1, len(products)) if products[i] != products[i - 1])
     assert increments == len(pulses)
+
+
+def test_each_plus_zero_fixed_output_reduces_vector_in_engine(engine: EngineEnvironment) -> None:
+    blueprint = {
+        "item": "blueprint",
+        "label": "each plus zero",
+        "version": 562949955518464,
+        "entities": [
+            {
+                "entity_number": 1,
+                "name": "constant-combinator",
+                "position": {"x": 1.5, "y": 1.5},
+                "player_description": "values input",
+            },
+            {
+                "entity_number": 2,
+                "name": "arithmetic-combinator",
+                "position": {"x": 4.0, "y": 1.5},
+                "direction": 4,
+                "player_description": "vector total",
+                "control_behavior": {
+                    "arithmetic_conditions": {
+                        "operation": "+",
+                        "first_signal": {"type": "virtual", "name": "signal-each"},
+                        "first_signal_networks": {"red": False, "green": True},
+                        "second_constant": 0,
+                        "output_signal": {"type": "virtual", "name": "signal-D"},
+                    }
+                },
+            },
+            {
+                "entity_number": 3,
+                "name": "constant-combinator",
+                "position": {"x": 7.5, "y": 1.5},
+                "player_description": "sum output",
+            },
+        ],
+        "wires": [[1, 2, 2, 2], [2, 4, 3, 2]],
+    }
+    ports = (
+        PortBinding("values", "input", 1, 2, "green", None),
+        PortBinding(
+            "sum",
+            "output",
+            3,
+            2,
+            "green",
+            SignalRef("virtual", "signal-D"),
+        ),
+    )
+    vectors = [
+        {"item:iron-plate:normal": 5, "item:copper-plate:normal": 3},
+        {"item:iron-plate:normal": -5, "item:copper-plate:normal": 3},
+        {"item:iron-plate:normal": 5, "item:copper-plate:normal": -5},
+        {"item:iron-plate:normal": 7},
+        {"item:iron-plate:normal": 5, "item:copper-plate:normal": 3, "item:coal:normal": -8},
+        {},
+    ]
+    schedule = [{"values": values} for values in vectors] + [{"values": {}} for _ in range(5)]
+    fixture = make_fixture(
+        case="each_plus_zero_engine",
+        run_id=new_run_id("each_plus_zero_engine"),
+        engine_version=engine.version,
+        blueprint=encode_blueprint(blueprint),
+        ports=ports,
+        driven_ports=["values"],
+        schedule=schedule,
+        record_rows=len(schedule) + 1,
+        deadline_ticks=len(schedule) + 30,
+    )
+    artifact = run_fixture(fixture, engine=engine, timeout_seconds=120)
+    rows = artifact.artifacts.trace.rows
+    sums = [scalar_value(observed_port_map(row, "output", ports[1]), ports[1]) for row in rows]
+    assert sums[:9] == [0, 0, 8, -2, 0, 7, 0, 0, 0]

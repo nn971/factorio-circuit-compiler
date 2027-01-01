@@ -62,6 +62,9 @@ COMPLETION_BUS_SUPPORTED_MIN_SEPARATION: int = 1
 _BUSY: SignalId = SignalId("virtual", "signal-B")
 _TIMER: SignalId = SignalId("virtual", "signal-T")
 _QUIET: SignalId = SignalId("virtual", "signal-Q")
+_CLEANUP: SignalId = SignalId("virtual", "signal-C")
+_LATCH: SignalId = SignalId("virtual", "signal-L")
+_CLEAN_SEEN: SignalId = SignalId("virtual", "signal-K")
 _EMPTY: tuple[tuple[SignalId, int], ...] = ()
 
 
@@ -95,6 +98,10 @@ def build_worker_cell(
         the assembler is configured with ``read_contents``).
     ``working`` input
         Assembler working Level.
+    ``feeder_contents`` input
+        Requester-to-assembler inserter hand contents (Level, RED, hold mode). A held old
+        ingredient can still be dropped after the feeder's enable is withdrawn, so cleanup
+        waits for this vector to clear before clearing the recipe and latching.
     ``remaining_count`` input
         Scalar sum of the ``remaining_work`` vector, derived outside the cell by one
         ``each + 0`` arithmetic stage.
@@ -127,6 +134,7 @@ def build_worker_cell(
     completed = circuit.signals("completed")
     ingredients = circuit.signals("ingredients")
     working = circuit.input("working")
+    feeder_contents = circuit.signals("feeder_contents")
     remaining_count = circuit.input("remaining_count")
 
     busy = circuit.freeze("busy")
@@ -134,6 +142,10 @@ def build_worker_cell(
     quiet = circuit.freeze("quiet")
     baseline = circuit.freeze("baseline")
     recipe_ingredients = circuit.freeze("recipe_ingredients")
+    trusted_recipe = circuit.freeze("trusted_recipe")
+    cleanup = circuit.freeze("cleanup")
+    latch = circuit.freeze("latch")
+    clean_seen = circuit.freeze("clean_seen")
 
     # Reject zero, empty and non-positive offers at the worker boundary as well as at the
     # controller: an invalid job must not even produce a capture receipt.
@@ -147,25 +159,100 @@ def build_worker_cell(
     timer_signal = timer.sample().signal(_TIMER)
     quiet_signal = quiet.sample().signal(_QUIET)
     per_craft = recipe_ingredients.sample()
+    trusted = trusted_recipe.sample()
+    cleanup_value = cleanup.sample().signal(_CLEANUP)
+    cleanup_on = cleanup_value != 0
+    evacuate_on = cleanup_value == 2
+    latch_on = latch.sample().signal(_LATCH) != 0
+    clean_seen_on = clean_seen.sample().signal(_CLEAN_SEEN) != 0
 
     # Normalize every populated recipe lane to exactly one. ``positive()`` preserves the
     # original count, so subtract the positive ``count - 1`` remainder: a lane with count
     # n >= 1 becomes n - (n - 1) = 1 and an absent lane stays absent.
     identity = stored - (stored - 1).positive()
+    offered_identity = job - (job - 1).positive()
+    offered_different = (offered_identity - trusted).any()
+    trusted_any = trusted.any()
     remaining = (stored - (completed - baseline.sample())).positive()
     remaining_any = remaining.any()
     settled = timer_signal <= 0
+    contents = ingredients - per_craft
+    contents_any = contents.any()
+    feeder_hand_empty = feeder_contents.any().logical_not()
+    # A complete old-recipe set means another old craft can start while the machine is enabled.
+    # Otherwise only a partial residual (or output product) remains, which cannot start a craft;
+    # clearing the recipe lets Factorio move that material to the output path instead of
+    # requiring missing ingredients to complete it.
+    can_start_another_craft = (per_craft - contents).positive().any().logical_not()
+
+    # A new recipe must not inherit the previous recipe's ingredients or products. Keep the
+    # trusted recipe and ingredient vectors through cleanup. Full old-recipe sets may craft as
+    # correctly attributed extras; a partial residual cannot craft and is never topped up from
+    # outside. Instead, once no complete old-recipe set can start and no craft is in progress,
+    # the cell clears the machine recipe. Factorio returns the residual input material to the
+    # output path/provider on the recipe change, and the assembler's ingredient readback becomes
+    # content-only while no recipe is set. This escapes cleanup ingredient dependencies: a
+    # missing old ingredient can never hold the worker indefinitely.
+    need_clean = take & trusted_any & offered_different & (contents_any | feeder_contents.any())
+    need_latch = trusted_any.logical_not() | offered_different
+    evacuate_trigger = (
+        busy_on
+        & cleanup_on
+        & settled
+        & evacuate_on.logical_not()
+        & (working == 0)
+        & feeder_hand_empty
+        & contents_any
+        & can_start_another_craft.logical_not()
+    )
+    clean_condition_old = (
+        busy_on
+        & cleanup_on
+        & evacuate_on.logical_not()
+        & settled
+        & contents_any.logical_not()
+        & (working == 0)
+        & feeder_hand_empty
+    )
+    clean_condition_evacuated = (
+        busy_on
+        & cleanup_on
+        & evacuate_on
+        & settled
+        & ingredients.any().logical_not()
+        & (working == 0)
+        & feeder_hand_empty
+    )
+    clean_condition = clean_condition_old | clean_condition_evacuated
+    clean_done = clean_condition & clean_seen_on
+    latch_start = (take & need_latch & need_clean.logical_not()) | clean_done
+    latch_done = busy_on & (timer_signal == 1) & latch_on
+    settle_start = (take & need_clean.logical_not()) | clean_done
 
     decrement = busy_on & (timer_signal > 0) & take.logical_not()
     timer.set(
-        circuit.constant_signals({_TIMER: settle_steps}) * take
+        circuit.constant_signals({_TIMER: settle_steps}) * settle_start
         + (timer.sample() - circuit.constant_signals({_TIMER: 1})) * decrement,
-        when=take | decrement,
+        when=take | clean_done | decrement,
     )
-    # Latch the settled per-craft ingredient vector at the last settle step. With
-    # read_contents the assembler exposes recipe ingredients plus actual machine contents;
-    # at this point the previous assignment has drained and the new recipe has settled.
-    recipe_ingredients.set(ingredients, when=busy_on & (timer_signal == 1) & take.logical_not())
+    cleanup.set(
+        circuit.constant_signals({_CLEANUP: 1}) * need_clean
+        + circuit.constant_signals({_CLEANUP: 2}) * evacuate_trigger,
+        when=take | clean_done | evacuate_trigger,
+    )
+    latch.set(
+        circuit.constant_signals({_LATCH: 1}) * latch_start,
+        when=take | clean_done | latch_done,
+    )
+    clean_seen.set(
+        circuit.constant_signals({_CLEAN_SEEN: 1}) * (clean_condition & clean_done.logical_not()),
+        when=take | cleanup_on | clean_condition | clean_done,
+    )
+    # Trust the ingredient vector only at a clean settle. With read_contents the assembler
+    # exposes recipe ingredients plus actual machine contents; the clean phase has removed
+    # contents and the recipe has settled, so the readback is the recipe-only vector.
+    recipe_ingredients.set(ingredients, when=latch_done)
+    trusted_recipe.set(identity, when=latch_done)
 
     idle = busy_on & settled & remaining_any.logical_not() & (working == 0)
     work = busy_on & settled & (remaining_any | (working != 0))
@@ -183,17 +270,27 @@ def build_worker_cell(
 
     # The machine keeps running through drain so no craft is left paused mid-cycle. Only the
     # feeder stops at the target; buffered ingredients finish and are reported under the old
-    # identity before the worker can rearm.
+    # identity before the worker can rearm. A pending recipe change keeps the trusted recipe
+    # commanded until a partial residual can no longer form a craft, then clears the recipe to
+    # evacuate that residual through the output path without requesting missing ingredients.
     enable = busy_on & settled
-    contents = ingredients - per_craft
-    deficit = per_craft * remaining_count - contents
-    demand = deficit.positive().gate(busy_on & settled)
+    # A feed inserter may already hold an item that it will drop after its enable falls. Count
+    # the held hand with the machine contents so the request does not replace that item and
+    # leave an extra recipe behind at the end of a batch.
+    available_contents = contents + feeder_contents
+    deficit = per_craft * remaining_count - available_contents
+    normal_demand = deficit.positive().gate(busy_on & settled & cleanup_on.logical_not())
+    demand = normal_demand
     feeder_enable = demand.any()
     ready = busy_on.logical_not() & (ack == 0)
+    recipe_out = trusted.gate(cleanup_on & evacuate_on.logical_not()) + identity.gate(
+        cleanup_on.logical_not()
+    )
 
     circuit.output("accepted", ack)
     circuit.output("ready", ready)
-    circuit.output("recipe", identity)
+    circuit.output("recipe", recipe_out)
+    circuit.output("report_recipe", trusted)
     circuit.output("enable", enable)
     circuit.output("feeder_enable", feeder_enable)
     circuit.output("demand", demand)

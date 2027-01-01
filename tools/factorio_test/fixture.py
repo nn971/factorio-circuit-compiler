@@ -189,6 +189,7 @@ class Fixture:
     early_finish: bool = False
     round_settle_ticks: int = 0
     worker_count: int = 0
+    round_slot_reuse: bool = False
 
     def input_ports(self) -> tuple[PortBinding, ...]:
         return tuple(port for port in self.ports if port.direction == "input")
@@ -225,6 +226,7 @@ class Fixture:
             "early_finish": self.early_finish,
             "round_settle_ticks": self.round_settle_ticks,
             "worker_count": self.worker_count,
+            "round_slot_reuse": self.round_slot_reuse,
         }
 
     @classmethod
@@ -293,6 +295,7 @@ class Fixture:
             early_finish=bool(raw.get("early_finish", False)),
             round_settle_ticks=int(cast(int, raw.get("round_settle_ticks", 0))),
             worker_count=int(cast(int, raw.get("worker_count", 0))),
+            round_slot_reuse=bool(raw.get("round_slot_reuse", False)),
         )
 
 
@@ -368,7 +371,7 @@ def validate_fixture(fixture: Fixture) -> None:
             if port.direction != "output":
                 raise ValueError(f"round script port {name!r} must be an output")
         for round_index, round_offers in enumerate(fixture.rounds):
-            if len(round_offers) > fixture.worker_count:
+            if not fixture.round_slot_reuse and len(round_offers) > fixture.worker_count:
                 raise ValueError(f"round {round_index} has more offers than worker_count")
             for offer_index, offer in enumerate(round_offers):
                 if not offer:
@@ -382,6 +385,8 @@ def validate_fixture(fixture: Fixture) -> None:
                         )
     if fixture.early_finish and not fixture.rounds:
         raise ValueError("early_finish requires a round script")
+    if fixture.round_slot_reuse and not fixture.rounds:
+        raise ValueError("round_slot_reuse requires a round script")
 
 
 def _validate_drive_value(port: PortBinding, value: object, row_index: int) -> None:

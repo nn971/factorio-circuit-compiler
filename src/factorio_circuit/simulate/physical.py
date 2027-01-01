@@ -303,6 +303,38 @@ def _eval_arithmetic(entity: ArithmeticCombinator, inputs: InputNetworks) -> Sig
 
     if entity.output_signal is None:
         raise ValueError("scalar arithmetic combinator has no output signal")
+    if entity.left.each or entity.right.each:
+        # A wildcard input with a fixed output reduces every present input lane into that
+        # one output. Factorio sums the per-lane results (each + 0 is the canonical vector
+        # total; a cancelling or empty input produces no output signal).
+        if entity.left.each and entity.right.each:
+            left_inputs = _combined_inputs(inputs, entity.left.networks)
+            right_inputs = _combined_inputs(inputs, entity.right.networks)
+            total = 0
+            for signal in left_inputs.keys() | right_inputs.keys():
+                total = i32(
+                    total
+                    + apply_binary(
+                        entity.operation,
+                        left_inputs.get(signal, 0),
+                        right_inputs.get(signal, 0),
+                    )
+                )
+        else:
+            each_operand = entity.left if entity.left.each else entity.right
+            other = entity.right if entity.left.each else entity.left
+            other_value = _read_operand(other, inputs)
+            total = 0
+            for _signal, value in _combined_inputs(inputs, each_operand.networks).items():
+                total = i32(
+                    total
+                    + apply_binary(
+                        entity.operation,
+                        value if entity.left.each else other_value,
+                        other_value if entity.left.each else value,
+                    )
+                )
+        return {} if total == 0 else {entity.output_signal: total}
     output = apply_binary(
         entity.operation,
         _read_operand(entity.left, inputs),

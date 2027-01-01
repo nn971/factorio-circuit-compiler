@@ -883,6 +883,19 @@ local function run_actions(tick_index)
       if inserted ~= count then
         return false, string.format("inserted %s %s instead of %s", tostring(inserted), tostring(item), tostring(count))
       end
+    elseif action.kind == "clear_inventory" then
+      local entity = state.by_number[action.entity]
+      if not entity then
+        return false, "action entity missing"
+      end
+      local payload = action.payload or {}
+      local inventory_name = payload.inventory or "chest"
+      local index = defines.inventory[inventory_name]
+      local inventory = index and entity.get_inventory(index)
+      if not inventory then
+        return false, "action inventory missing: " .. tostring(inventory_name)
+      end
+      inventory.clear()
     else
       return false, "unknown action kind " .. tostring(action.kind)
     end
@@ -1086,25 +1099,48 @@ local function update_offer_script(row)
   elseif state.phase == "offer_present" then
     local offers = state.rounds[state.round_index]
     state.offer_index = state.offer_index + 1
+    state.phase = "offer_payload"
+    -- Settle the job vector at the sender before asserting request and valid.
+    applied = drive_script_ports(0, 0, offers[state.offer_index])
+  elseif state.phase == "offer_payload" then
+    local offer = state.rounds[state.round_index][state.offer_index]
+    applied = drive_script_ports(0, 0, offer)
     state.phase = "offer_accept"
-    applied = drive_script_ports(1, 1, offers[state.offer_index])
   elseif state.phase == "offer_accept" then
     local offer = state.rounds[state.round_index][state.offer_index]
     applied = drive_script_ports(1, 1, offer)
-    if accepted >= 1 then
+    if accepted > 1 then
+      fail("multiple acknowledgements for round " .. tostring(state.round_index)
+        .. " offer " .. tostring(state.offer_index))
+    elseif accepted >= 1 then
       state.phase = "offer_release"
       applied = drive_script_ports(0, 0, {})
     end
   elseif state.phase == "offer_release" then
     applied = drive_script_ports(0, 0, {})
-    if accepted == 0 and available <= state.worker_count - state.offer_index then
+    local accepted_worker_busy
+    if state.round_slot_reuse then
+      accepted_worker_busy = available <= state.worker_count - 1
+    else
+      accepted_worker_busy = available <= state.worker_count - state.offer_index
+    end
+    if accepted == 0 and accepted_worker_busy then
       local offers = state.rounds[state.round_index]
       if state.offer_index < #offers then
-        state.phase = "offer_present"
+        if state.round_slot_reuse and available <= 0 then
+          state.phase = "offer_wait"
+        else
+          state.phase = "offer_present"
+        end
       else
         state.phase = "round_wait"
         state.quiet_ticks = 0
       end
+    end
+  elseif state.phase == "offer_wait" then
+    applied = drive_script_ports(0, 0, {})
+    if available > 0 then
+      state.phase = "offer_present"
     end
   end
   return applied
@@ -1456,6 +1492,7 @@ script.on_init(function()
   state.rounds = fixture.rounds or {}
   state.round_settle_ticks = fixture.round_settle_ticks or 0
   state.worker_count = fixture.worker_count or 0
+  state.round_slot_reuse = fixture.round_slot_reuse or false
   state.round_index = 1
   state.offer_index = 0
   state.phase = (#state.rounds > 0) and "wait_initial" or "idle"

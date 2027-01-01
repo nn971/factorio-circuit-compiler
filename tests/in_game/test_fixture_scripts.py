@@ -73,6 +73,7 @@ def test_round_script_fixture_round_trips_and_serializes() -> None:
     assert restored.early_finish is True
     assert restored.round_settle_ticks == 4
     assert restored.worker_count == 2
+    assert restored.round_slot_reuse is False
     module = lua_string_module(fixture)
     assert '"rounds"' in module
     assert '"round_settle_ticks":4' in module
@@ -112,3 +113,17 @@ def test_round_script_rejects_missing_worker_or_missing_ports() -> None:
 def test_early_finish_requires_a_round_script() -> None:
     with pytest.raises(ValueError, match="early_finish"):
         validate_fixture(_fixture(rounds=(), early_finish=True))
+
+
+def test_round_slot_reuse_allows_more_offers_than_workers() -> None:
+    rounds = (({"recipe:copper-cable:normal": 1},) * 3,)
+    with pytest.raises(ValueError, match="more offers than worker_count"):
+        validate_fixture(_fixture(rounds=rounds, worker_count=2))
+    fixture = _fixture(rounds=rounds, worker_count=2, round_slot_reuse=True)
+    validate_fixture(fixture)
+    restored = Fixture.from_json(fixture.to_json())
+    assert restored == fixture
+    assert restored.round_slot_reuse is True
+    assert fixture.to_json()["round_slot_reuse"] is True
+    with pytest.raises(ValueError, match="round_slot_reuse"):
+        validate_fixture(_fixture(rounds=(), round_slot_reuse=True, early_finish=False))

@@ -158,6 +158,7 @@ def _device_templates(
             separate_feed_enable=separate_feed_enable,
             trash_not_requested=trash_not_requested,
             read_contents=True,
+            read_feeder_hand=True,
             provider_prototype=provider_prototype,
         ).build(),
     )
@@ -273,6 +274,37 @@ def _entity_center(entity: Mapping[str, object]) -> tuple[float, float]:
     return (float(position["x"]), float(position["y"]))
 
 
+def _nearest_free_source(
+    builder: BlueprintBuilder,
+    center: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Find the nearest free half-grid energy-interface centre within supply reach.
+
+    The substation supply area is a nine-tile square. Factorio accepts a 2x2 hidden
+    electric-energy-interface on the half-tile grid, so half-tile centres give the dense
+    worker layouts enough free sites; one in-range source may feed several substations.
+    """
+
+    offsets: list[tuple[float, float, float]] = []
+    steps = 18
+    for ix in range(-steps, steps + 1):
+        for iy in range(-steps, steps + 1):
+            dx = ix * 0.5
+            dy = iy * 0.5
+            if abs(dx) > 9.0 or abs(dy) > 9.0:
+                continue
+            if abs(dx) < 1.8 and abs(dy) < 1.8:
+                # The upcoming substation occupies this neighbourhood.
+                continue
+            offsets.append((dx * dx + dy * dy, dx, dy))
+    offsets.sort()
+    for _distance, dx, dy in offsets:
+        position = (center[0] + dx, center[1] + dy)
+        if builder.position_is_free(position, half=(0.9, 0.9)):
+            return position
+    return None
+
+
 def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
     """Cover every declared entity with deterministic substations and local energy sources."""
 
@@ -312,12 +344,40 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
                 best_index = index
                 best_gain = gain
                 best_coverage = candidate_coverage
-        if best_index < 0 or best_gain <= 0:
+        if best_index >= 0 and best_gain > 0:
+            center, _coverage = candidates[best_index]
+        else:
+            # Integer-grid sites can be exhausted in a dense cell. Substations are accepted
+            # on the half-tile grid, so use the best free half-grid site around the first
+            # uncovered entity instead of failing the whole pool.
             missing = next(entity_id for entity_id in positions if entity_id not in covered)
-            raise RuntimeError(
-                f"could not place a substation covering entity {missing} at {positions[missing]}"
-            )
-        center, _coverage = candidates[best_index]
+            tx, ty = positions[missing]
+            best_center: tuple[float, float] | None = None
+            best_fallback_gain = 0
+            best_fallback_coverage: frozenset[int] = frozenset()
+            for ix in range(math.floor((tx - 8.5) * 2), math.ceil((tx + 8.5) * 2) + 1):
+                for iy in range(math.floor((ty - 8.5) * 2), math.ceil((ty + 8.5) * 2) + 1):
+                    candidate_center = (ix * 0.5, iy * 0.5)
+                    if not builder.position_is_free(candidate_center, half=(0.8, 0.8)):
+                        continue
+                    candidate_coverage = frozenset(
+                        entity_id
+                        for entity_id, (ex, ey) in positions.items()
+                        if abs(ex - candidate_center[0]) <= 8.5
+                        and abs(ey - candidate_center[1]) <= 8.5
+                    )
+                    gain = len(candidate_coverage - covered)
+                    if gain > best_fallback_gain:
+                        best_center = candidate_center
+                        best_fallback_gain = gain
+                        best_fallback_coverage = candidate_coverage
+            if best_center is None or best_fallback_gain <= 0:
+                raise RuntimeError(
+                    f"could not place a substation covering entity {missing} at "
+                    f"{positions[missing]}"
+                )
+            center = best_center
+            best_coverage = best_fallback_coverage
         entity_id = builder.add_raw_entity(
             {
                 "name": "substation",
@@ -339,25 +399,27 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
             )
         ]
 
+    sources: list[tuple[float, float]] = []
     for substation in substations:
         substation_position = _entity_center(
             next(
                 entity for entity in builder.entities if int(entity["entity_number"]) == substation
             )
         )
-        position = builder.free_integer_position(
-            substation_position,
-            half=(1.0, 1.0),
-            max_radius=18.0,
-        )
-        if (
-            math.hypot(
-                position[0] - substation_position[0],
-                position[1] - substation_position[1],
-            )
-            > 18.0
+        if any(
+            abs(source[0] - substation_position[0]) <= 9.0
+            and abs(source[1] - substation_position[1]) <= 9.0
+            for source in sources
         ):
-            raise RuntimeError("energy interface is outside substation wire reach")
+            # A source inside the measured supply square feeds every substation whose square
+            # contains it; dense layouts need not pay for one source per substation.
+            continue
+        position = _nearest_free_source(builder, substation_position)
+        if position is None:
+            raise RuntimeError(
+                "energy interface cannot be placed within substation supply area near "
+                f"{substation_position}"
+            )
         builder.add_raw_entity(
             {
                 "name": "electric-energy-interface",
@@ -365,6 +427,7 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
                 "player_description": "Autonomous mall power source",
             }
         )
+        sources.append(position)
 
 
 @cache
@@ -564,7 +627,7 @@ def build_worker_pool(
             description=f"worker {index} recipe",
         )
         builder.connect_level(
-            builder.port(cell_name, "recipe"),
+            builder.port(cell_name, "report_recipe"),
             builder.port("reporters", f"identity_{index}"),
             description=f"worker {index} report identity",
         )
@@ -593,6 +656,11 @@ def build_worker_pool(
             builder.port(assembler_name, "working"),
             builder.port(cell_name, "working"),
             description=f"worker {index} working",
+        )
+        builder.connect_level(
+            builder.port(assembler_name, "feeder_contents"),
+            builder.port(cell_name, "feeder_contents"),
+            description=f"worker {index} feeder hand",
         )
         builder.connect_vector_total(
             builder.port(cell_name, "remaining_work"),

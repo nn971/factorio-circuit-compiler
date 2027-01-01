@@ -139,6 +139,23 @@ ASSEMBLER_DEVICE_PROTOCOL_SPLIT_FEED: Final = DeviceProtocol(
     ),
 )
 
+#: Split-feed protocol plus a held-hand observation of the requester-to-machine inserter.
+#: A circuit-disabled inserter can still finish dropping an item already in its hand, so the
+#: worker needs this Level observation before treating a machine as clean for a recipe switch.
+ASSEMBLER_DEVICE_PROTOCOL_FEEDER_HAND: Final = DeviceProtocol(
+    "assembler-v5-feeder-hand",
+    (
+        *ASSEMBLER_DEVICE_PROTOCOL_SPLIT_FEED.ports,
+        DevicePortSpec(
+            "feeder_contents",
+            DevicePortDirection.OUTPUT,
+            PayloadShape.VECTOR,
+            TemporalModality.LEVEL,
+            WireColor.RED,
+        ),
+    ),
+)
+
 # Stable v3 physical layout.  Every protocol dock is an exact-overlap anchor terminal.  The generic
 # anchoring composer may merge these terminal entities with compatible controller anchors while the
 # device internals remain opaque.
@@ -148,6 +165,7 @@ _ENABLE_DOCK: Final = (3, (1.5, 10.5))
 _ENABLE_ISOLATOR: Final = (4, (4.0, 10.5))
 _FEEDER_ENABLE_DOCK: Final = (26, (1.5, 13.5))
 _FEEDER_ENABLE_ISOLATOR: Final = (27, (4.0, 13.5))
+_FEEDER_CONTENTS_DOCK: Final = (28, (5.5, 10.5))
 _MACHINE: Final = (5, (8.5, 8.5))
 _RAW_OUTPUT_RELAY: Final = (6, (12.5, 8.5))
 _INGREDIENT_COPY: Final = (7, (14.5, 4.5))
@@ -317,7 +335,25 @@ def _provider_entity(prototype: str = "active-provider-chest") -> dict[str, obje
 
 def _input_inserter_entity(
     enable_signal: SignalId = ASSEMBLER_ENABLE_SIGNAL,
+    *,
+    read_hand: bool = False,
 ) -> dict[str, object]:
+    control_behavior: dict[str, object] = {
+        "input_networks": _networks(red=False, green=True),
+        "output_networks": _networks(red=read_hand, green=False),
+        "circuit_enabled": True,
+        "circuit_condition": {
+            "first_signal": _signal_json(enable_signal),
+            "first_signal_networks": _networks(red=False, green=True),
+            "constant": 0,
+            "comparator": ">",
+        },
+    }
+    if read_hand:
+        # HOLD mode keeps hand contents visible for the whole pickup-to-drop interval. The
+        # inserter can still drop a held item after circuit enable falls.
+        control_behavior["circuit_read_hand_contents"] = True
+        control_behavior["circuit_hand_read_mode"] = 1
     return {
         "entity_number": _INPUT_INSERTER[0],
         "name": "bulk-inserter",
@@ -325,17 +361,7 @@ def _input_inserter_entity(
         # Inserter direction is pickup-facing: south pickup -> north drop into assembler.
         "direction": 8,
         "player_description": "ASSEMBLER DEVICE requester -> assembler feeder",
-        "control_behavior": {
-            "input_networks": _networks(red=False, green=True),
-            "output_networks": _networks(red=False, green=False),
-            "circuit_enabled": True,
-            "circuit_condition": {
-                "first_signal": _signal_json(enable_signal),
-                "first_signal_networks": _networks(red=False, green=True),
-                "constant": 0,
-                "comparator": ">",
-            },
-        },
+        "control_behavior": control_behavior,
     }
 
 
@@ -361,6 +387,7 @@ class AssemblerDevice:
     separate_feed_enable: bool = False
     trash_not_requested: bool = False
     read_contents: bool = False
+    read_feeder_hand: bool = False
     provider_prototype: str = "active-provider-chest"
 
     def __post_init__(self) -> None:
@@ -383,9 +410,13 @@ class AssemblerDevice:
                 "assembler provider prototype must be active-provider-chest, "
                 "passive-provider-chest or storage-chest"
             )
+        if self.read_feeder_hand and not self.separate_feed_enable:
+            raise ValueError("feeder hand observation requires separate_feed_enable")
 
     @property
     def protocol(self) -> DeviceProtocol:
+        if self.read_feeder_hand:
+            return ASSEMBLER_DEVICE_PROTOCOL_FEEDER_HAND
         if self.separate_feed_enable:
             return ASSEMBLER_DEVICE_PROTOCOL_SPLIT_FEED
         return ASSEMBLER_DEVICE_PROTOCOL
@@ -465,7 +496,8 @@ class AssemblerDevice:
             _input_inserter_entity(
                 ASSEMBLER_FEEDER_ENABLE_SIGNAL
                 if self.separate_feed_enable
-                else ASSEMBLER_ENABLE_SIGNAL
+                else ASSEMBLER_ENABLE_SIGNAL,
+                read_hand=self.read_feeder_hand,
             ),
             _output_inserter_entity(),
             _provider_entity(self.provider_prototype),
@@ -522,6 +554,13 @@ class AssemblerDevice:
                         description="ASSEMBLER DEVICE isolate feeder enable input",
                     ),
                 ]
+            )
+        if self.read_feeder_hand:
+            entities.append(
+                _dock(
+                    *_FEEDER_CONTENTS_DOCK,
+                    "ASSEMBLER PORT feeder_contents — OUTPUT Level vector; RED",
+                )
             )
 
         wires = [
@@ -667,6 +706,15 @@ class AssemblerDevice:
                     ),
                 ]
             )
+            if self.read_feeder_hand:
+                wires.append(
+                    _wire(
+                        _INPUT_INSERTER[0],
+                        RED_CONNECTOR,
+                        _FEEDER_CONTENTS_DOCK[0],
+                        RED_CONNECTOR,
+                    )
+                )
         else:
             wires.append(
                 _wire(
@@ -725,6 +773,12 @@ class AssemblerDevice:
             ),
             "finished": DeviceEndpoint(
                 _FINISHED_DOCK[0], RED_CONNECTOR, WireColor.RED, _FINISHED_DOCK[1]
+            ),
+            "feeder_contents": DeviceEndpoint(
+                _FEEDER_CONTENTS_DOCK[0],
+                RED_CONNECTOR,
+                WireColor.RED,
+                _FEEDER_CONTENTS_DOCK[1],
             ),
         }
         ports = tuple(BoundDevicePort(spec, endpoints[spec.name]) for spec in self.protocol.ports)
