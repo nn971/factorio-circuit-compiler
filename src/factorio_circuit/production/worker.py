@@ -50,9 +50,21 @@ from typing import Any, cast
 
 from factorio_circuit import Circuit, OutputMaterializationPolicy, SignalId, SignalsExpr
 from factorio_circuit.protocols import capture_packet, first_ready, hold_grant
+from factorio_circuit.synthesis.placement import PlacementOptions
 
 DEFAULT_SETTLE_STEPS: int = 4
 DEFAULT_DRAIN_STEPS: int = 8
+
+#: Measured placement settings for the standalone worker cell. The clean/rearm state machine is
+#: dense enough that the default annealed packing attempt can spend unbounded time in relay
+#: negotiation; this more conservative fill keeps compilation deterministic and bounded while
+#: preserving the compiled circuit semantics. Benchmark generators that compile the cell directly
+#: use the same setting so costs and acceptance evidence match.
+WORKER_CELL_PLACEMENT: PlacementOptions = PlacementOptions(
+    iterations=2048,
+    restarts=1,
+    target_fill=0.70,
+)
 
 #: Two unrelated one-tick Event sources can activate on adjacent ticks; their additive merge
 #: therefore advertises a one-tick minimum separation. The completion bus preserves that
@@ -162,7 +174,10 @@ def build_worker_cell(
     trusted = trusted_recipe.sample()
     cleanup_value = cleanup.sample().signal(_CLEANUP)
     cleanup_on = cleanup_value != 0
-    evacuate_on = cleanup_value == 2
+    # Cleanup register encoding: 0 normal, 1 switch cleanup (old recipe still commanded),
+    # 2 autonomously cleared and awaiting a clean re-latch, 3 switch evacuation (recipe cleared).
+    recipe_cleared = cleanup_value > 1
+    autonomous_clear = cleanup_value == 2
     latch_on = latch.sample().signal(_LATCH) != 0
     clean_seen_on = clean_seen.sample().signal(_CLEAN_SEEN) != 0
 
@@ -193,13 +208,17 @@ def build_worker_cell(
     # output path/provider on the recipe change, and the assembler's ingredient readback becomes
     # content-only while no recipe is set. This escapes cleanup ingredient dependencies: a
     # missing old ingredient can never hold the worker indefinitely.
-    need_clean = take & trusted_any & offered_different & (contents_any | feeder_contents.any())
-    need_latch = trusted_any.logical_not() | offered_different
+    residual_present = contents_any | feeder_contents.any()
+    need_clean = take & trusted_any & offered_different & residual_present
+    # An autonomous evacuation leaves the cleanup register at value 2 with the recipe command
+    # empty. Even a repeated recipe then needs a fresh clean latch: the ingredient readback is
+    # content-only while no recipe is set.
+    need_latch = trusted_any.logical_not() | offered_different | autonomous_clear
     evacuate_trigger = (
         busy_on
         & cleanup_on
         & settled
-        & evacuate_on.logical_not()
+        & recipe_cleared.logical_not()
         & (working == 0)
         & feeder_hand_empty
         & contents_any
@@ -208,7 +227,7 @@ def build_worker_cell(
     clean_condition_old = (
         busy_on
         & cleanup_on
-        & evacuate_on.logical_not()
+        & recipe_cleared.logical_not()
         & settled
         & contents_any.logical_not()
         & (working == 0)
@@ -217,7 +236,7 @@ def build_worker_cell(
     clean_condition_evacuated = (
         busy_on
         & cleanup_on
-        & evacuate_on
+        & recipe_cleared
         & settled
         & ingredients.any().logical_not()
         & (working == 0)
@@ -226,8 +245,24 @@ def build_worker_cell(
     clean_condition = clean_condition_old | clean_condition_evacuated
     clean_done = clean_condition & clean_seen_on
     latch_start = (take & need_latch & need_clean.logical_not()) | clean_done
-    latch_done = busy_on & (timer_signal == 1) & latch_on
+    latch_done = busy_on & (timer_signal == 1) & latch_on & cleanup_on.logical_not()
     settle_start = (take & need_clean.logical_not()) | clean_done
+
+    idle = busy_on & settled & remaining_any.logical_not() & (working == 0)
+    work = busy_on & settled & (remaining_any | (working != 0))
+    drain_done = idle & (quiet_signal == 1)
+    # After the finite drain a worker that still holds residual material evacuates it without
+    # waiting for another offer. Clearing the recipe needs the feeder hand empty so an item
+    # already picked up cannot cross the recipe boundary. The recipe stays cleared through the
+    # clean observations and the rearmed interval; the next offer, even a repeated recipe, then
+    # commands the recipe and latches a fresh per-craft vector after its clean settle.
+    autonomous_evac = drain_done & (cleanup_value == 0) & contents_any & feeder_hand_empty
+    clear_busy_fast = drain_done & (cleanup_value == 0) & residual_present.logical_not()
+    # ``latch`` is set by clean_done and cannot commit while the recipe is cleared. A worker that
+    # cleanly evacuated with cleanup value 2 therefore has latch_on together with
+    # autonomous_clear; that shallow registered condition releases busy and drops the stale
+    # per-craft vector without lengthening the state timing path.
+    rearm_clean = latch_on & autonomous_clear
 
     decrement = busy_on & (timer_signal > 0) & take.logical_not()
     timer.set(
@@ -237,8 +272,10 @@ def build_worker_cell(
     )
     cleanup.set(
         circuit.constant_signals({_CLEANUP: 1}) * need_clean
-        + circuit.constant_signals({_CLEANUP: 2}) * evacuate_trigger,
-        when=take | clean_done | evacuate_trigger,
+        + circuit.constant_signals({_CLEANUP: 3}) * evacuate_trigger
+        + circuit.constant_signals({_CLEANUP: 2})
+        * (autonomous_evac | (autonomous_clear & take.logical_not())),
+        when=take | clean_done | evacuate_trigger | autonomous_evac,
     )
     latch.set(
         circuit.constant_signals({_LATCH: 1}) * latch_start,
@@ -250,12 +287,16 @@ def build_worker_cell(
     )
     # Trust the ingredient vector only at a clean settle. With read_contents the assembler
     # exposes recipe ingredients plus actual machine contents; the clean phase has removed
-    # contents and the recipe has settled, so the readback is the recipe-only vector.
-    recipe_ingredients.set(ingredients, when=latch_done)
+    # contents and the recipe has settled, so the readback is the recipe-only vector. An
+    # autonomous evacuation clears the recipe and drops the per-craft vector when the slot
+    # rearms: while no recipe is commanded the readback is content-only, so machine contents are
+    # read without subtracting the old ingredient vector. The next offer latches a fresh vector.
+    recipe_ingredients.set(
+        ingredients.gate(latch_done),
+        when=latch_done | rearm_clean,
+    )
     trusted_recipe.set(identity, when=latch_done)
 
-    idle = busy_on & settled & remaining_any.logical_not() & (working == 0)
-    work = busy_on & settled & (remaining_any | (working != 0))
     start_drain = idle & (quiet_signal == 0)
     quiet_decrement = idle & (quiet_signal > 0)
     quiet.set(
@@ -264,7 +305,7 @@ def build_worker_cell(
         when=take | work | start_drain | quiet_decrement,
     )
 
-    clear_busy = idle & (quiet_signal == 1)
+    clear_busy = clear_busy_fast | rearm_clean
     busy.set(circuit.constant_signals({_BUSY: 1}) * take, when=take | clear_busy)
     baseline.set(completed, when=take)
 
@@ -283,7 +324,7 @@ def build_worker_cell(
     demand = normal_demand
     feeder_enable = demand.any()
     ready = busy_on.logical_not() & (ack == 0)
-    recipe_out = trusted.gate(cleanup_on & evacuate_on.logical_not()) + identity.gate(
+    recipe_out = trusted.gate(cleanup_on & recipe_cleared.logical_not()) + identity.gate(
         cleanup_on.logical_not()
     )
 

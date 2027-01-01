@@ -13,6 +13,7 @@ from factorio_circuit import compile_circuit
 from factorio_circuit.devices import AssemblerDevice
 from factorio_circuit.devices.roboport_stock_reader import RoboportStockReaderDevice
 from factorio_circuit.production import (
+    WORKER_CELL_PLACEMENT,
     build_completion_bus,
     build_completion_reporters,
     build_worker_cell,
@@ -237,7 +238,7 @@ def _pool_metrics(
 
 def report() -> dict[str, Any]:
     cell_started = perf_counter()
-    cell = compile_circuit(build_worker_cell())
+    cell = compile_circuit(build_worker_cell(), placement=WORKER_CELL_PLACEMENT)
     cell_seconds = perf_counter() - cell_started
     cell_metrics = {
         **_layout_counts(cell),

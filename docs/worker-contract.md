@@ -129,6 +129,28 @@ the worker does not latch the next recipe until the machine contents and hand ar
 quiet drain interval is a finite settling deadline (default eight state steps, each one worker
 clock period), not a wait for provider chests or network visibility.
 
+### Autonomous end-of-assignment evacuation
+
+Cleanup is not coupled to acceptance of a different recipe. After the finite quiet drain, a
+worker whose machine still holds residual material (or a held feeder item) clears the recipe on
+its own and evacuates the partial stack through the provider path without any new offer. The
+recipe-clear step requires the feeder hand to be empty, so an item already picked up cannot cross
+the recipe boundary. The trusted reporting identity stays on the old recipe through the clear, the
+clean observations and the rearmed interval; no ingredient demand is issued while the recipe is
+cleared. With the recipe cleared, the assembler readback is content-only, and the worker reads
+that raw vector without subtracting the old per-craft ingredient vector. Two consecutive clean
+machine and hand observations are required before the slot re-arms. The cleanup register keeps a
+distinct autonomously-cleared value so readiness can return with the recipe command empty; the
+next offer, **including an offer for the repeated recipe**, commands the recipe and latches a
+fresh per-craft vector only after its clean settle. An idle clean worker still takes the old fast
+path: the drain completes with no contents and no held item, the already-latched recipe remains
+commanded and the slot re-arms without an extra clear or settle.
+
+The cleanup register encoding is `0` normal, `1` switch cleanup with the old recipe still
+commanded, `2` autonomously cleared and awaiting a clean re-latch, and `3` switch evacuation with
+the recipe cleared. The latch register carries a pending re-latch across an autonomously cleared
+interval but cannot commit while the recipe is cleared.
+
 ### Cleanup progress and environmental assumptions
 
 During an active assignment the worker can wait indefinitely for the ingredients its requested
@@ -203,11 +225,19 @@ ticks, not state steps:
 | 4 | 10 | 8 | 12 |
 
 The production audit in `benchmarks/autonomous_mall/production.py` uses exactly these offsets
-to check every native craft against all three completion streams. The worker cell's physical
-state period is thirteen ticks after the cleanup-state changes; the phase-sensitive worker
-regressions sweep every phase of that period. Measured cell, device and pool costs, separated
-into functional logic, timing alignment, signal adaptation, dispatch, completion reporting and
-routing overhead, are in [the worker benchmark](../benchmarks/README.md#autonomous-workers).
+to check every native craft against all three completion streams. The audit is fail-closed: every
+accepted assignment needs a unique owner and receipt edge, a captured recipe/count witness,
+evidence of going busy, a receipt release, enough independent native completions and a readiness
+return before the next receipt on that worker or the final settlement boundary. It rejects
+missing release or readiness witnesses, stuck local or aggregate receipts, premature readiness,
+overlapping assignment windows and unresolved final assignments, and keeps partial-trace
+diagnostics distinct from success. Capture-ready skew and the aggregate-receipt lag are measured
+constants rather than assumptions that a found row proves its own range. The worker cell's
+physical state period is fourteen ticks after the cleanup-state changes; the phase-sensitive
+worker regressions sweep every phase of that period. Measured cell, device and pool costs,
+separated into functional logic, timing alignment, signal adaptation, dispatch, completion
+reporting and routing overhead, are in
+[the worker benchmark](../benchmarks/README.md#autonomous-workers).
 
 ## Status and evidence
 

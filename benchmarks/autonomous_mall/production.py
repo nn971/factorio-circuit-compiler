@@ -58,6 +58,22 @@ COMPLETION_PATH_LATENCIES: Mapping[int, tuple[int, int, int]] = {
     4: (10, 8, 12),
 }
 
+#: Measured ticks after a local receipt rising edge during which the periodic worker ``ready``
+#: output can still carry the pre-capture high. The worker state step and the routed observation
+#: are sampled at different phases; one-, two- and four-worker traces measured at most two ticks
+#: after the receipt. A ready high inside this window is capture skew, never evidence that the new
+#: assignment returned ready.
+CAPTURE_READY_SKEW_TICKS: int = 2
+
+#: Measured ticks by which the shared dispatcher ``accepted`` aggregate trails the local worker
+#: receipts. The dispatcher sums one accepted lane per worker through the aggregate port chain;
+#: the one-, two- and four-worker pools measured 1, 2 and 4 ticks respectively.
+AGGREGATE_RECEIPT_SKEW_TICKS: Mapping[int, int] = {
+    1: 1,
+    2: 2,
+    4: 4,
+}
+
 
 def _completion_path_latencies(worker_count: int) -> tuple[int, int, int]:
     try:
@@ -65,6 +81,15 @@ def _completion_path_latencies(worker_count: int) -> tuple[int, int, int]:
     except KeyError as exc:
         raise ValueError(
             f"no measured completion path latency for a {worker_count}-worker pool"
+        ) from exc
+
+
+def _aggregate_receipt_skew(worker_count: int) -> int:
+    try:
+        return AGGREGATE_RECEIPT_SKEW_TICKS[worker_count]
+    except KeyError as exc:
+        raise ValueError(
+            f"no measured aggregate receipt skew for a {worker_count}-worker pool"
         ) from exc
 
 
@@ -815,6 +840,25 @@ class _AssignmentState:
     native_by_recipe: dict[str, int] = field(default_factory=dict)
 
 
+def _output_scalar_series(
+    rows: Sequence[Any],
+    ports: Mapping[str, PortBinding],
+    name: str,
+) -> list[int]:
+    port = ports[name]
+    return [scalar_value(observed_port_map(row, "output", port), port) for row in rows]
+
+
+def _optional_output_scalar_series(
+    rows: Sequence[Any],
+    ports: Mapping[str, PortBinding],
+    name: str,
+) -> list[int] | None:
+    if name not in ports:
+        return None
+    return _output_scalar_series(rows, ports, name)
+
+
 def _audit_assignments(
     rows: Sequence[Any],
     ports: Mapping[str, PortBinding],
@@ -822,6 +866,18 @@ def _audit_assignments(
     rounds: Sequence[Sequence[Mapping[str, int]]],
     native_events: Sequence[tuple[int, int, str, int]],
 ) -> tuple[list[AssignmentRecord], dict[str, int], dict[str, int]]:
+    """Fail-closed audit of every accepted assignment against the recorded trace.
+
+    The audit derives its own windows from the observed local receipt, capture, release, busy and
+    readiness signals; it never trusts Lua round markers, controller diagnostic labels or the
+    cumulative completion totals for the lifecycle verdict. The measured skew allowances are
+    ``CAPTURE_READY_SKEW_TICKS`` (pre-capture ready high after a receipt) and
+    ``AGGREGATE_RECEIPT_SKEW_TICKS`` (shared accepted aggregate lag). A completed assignment must
+    have one owner/receipt edge, a captured recipe-count witness, evidence of going busy, a
+    receipt release, enough independent native completions and a readiness return before the next
+    receipt on that worker or before the final settlement boundary.
+    """
+
     offers = [
         (round_index, offer_index, offer_recipe(offer), offer_crafts(offer))
         for round_index, round_offers in enumerate(rounds, start=1)
@@ -830,24 +886,25 @@ def _audit_assignments(
     accepted_series: list[list[int]] = []
     ready_series: list[list[int]] = []
     for worker in range(worker_count):
-        accepted_series.append(
-            [
-                scalar_value(
-                    observed_port_map(row, "output", ports[f"accepted_{worker}"]),
-                    ports[f"accepted_{worker}"],
-                )
-                for row in rows
-            ]
-        )
-        ready_series.append(
-            [
-                scalar_value(
-                    observed_port_map(row, "output", ports[f"ready_{worker}"]),
-                    ports[f"ready_{worker}"],
-                )
-                for row in rows
-            ]
-        )
+        accepted_series.append(_output_scalar_series(rows, ports, f"accepted_{worker}"))
+        ready_series.append(_output_scalar_series(rows, ports, f"ready_{worker}"))
+    aggregate_accepted = _output_scalar_series(rows, ports, "accepted")
+    aggregate_skew = _aggregate_receipt_skew(worker_count)
+
+    busy_series: list[list[int] | None] = []
+    for worker in range(worker_count):
+        enable = _optional_output_scalar_series(rows, ports, f"enable_{worker}")
+        working = _optional_output_scalar_series(rows, ports, f"working_{worker}")
+        indicators = [series for series in (enable, working) if series is not None]
+        if indicators:
+            busy_series.append(
+                [
+                    1 if any(series[row_index] > 0 for series in indicators) else 0
+                    for row_index in range(len(rows))
+                ]
+            )
+        else:
+            busy_series.append(None)
 
     receipts: list[tuple[int, int, int]] = []
     for row_index, row in enumerate(rows):
@@ -909,49 +966,76 @@ def _audit_assignments(
             next_receipt_row = (
                 entries[position + 1].receipt_row if position + 1 < len(entries) else None
             )
+            next_receipt_tick = (
+                int(rows[next_receipt_row].tick) if next_receipt_row is not None else None
+            )
+            window_end = next_receipt_row if next_receipt_row is not None else len(rows)
+            boundary_tick = (
+                next_receipt_tick if next_receipt_tick is not None else int(rows[-1].tick)
+            )
             release_row = next(
                 (
                     row_index
-                    for row_index in range(state.receipt_row + 1, len(rows))
+                    for row_index in range(state.receipt_row + 1, window_end)
                     if accepted_series[worker][row_index] == 0
                 ),
                 None,
             )
-            if next_receipt_row is not None and (
-                release_row is None or release_row >= next_receipt_row
-            ):
+            if release_row is None and next_receipt_row is not None:
                 raise AssertionError(
-                    f"worker {worker} received another job at tick "
-                    f"{rows[next_receipt_row].tick} before releasing the receipt from tick "
-                    f"{state.receipt_tick}"
+                    f"worker {worker} missing release witness: local receipt from tick "
+                    f"{state.receipt_tick} is still held at the next receipt at tick "
+                    f"{next_receipt_tick} (overlapping assignment windows; round "
+                    f"{state.round} offer {state.offer})"
                 )
-            search_end = next_receipt_row if next_receipt_row is not None else len(rows)
-            if release_row is not None:
-                for row_index in range(release_row, search_end):
-                    if ready_series[worker][row_index] > 0:
-                        state.idle_row = row_index
-                        state.ready_tick = int(rows[row_index].tick)
-                        break
-            if (
-                state.idle_row is not None
-                and next_receipt_row is not None
-                and next_receipt_row < state.idle_row
-            ):
+            if release_row is None:
                 raise AssertionError(
-                    f"worker {worker} accepted a second job at tick "
-                    f"{rows[next_receipt_row].tick} before returning ready at tick "
-                    f"{state.ready_tick}"
+                    f"worker {worker} missing release witness: local receipt from tick "
+                    f"{state.receipt_tick} is still held at the settlement boundary at tick "
+                    f"{boundary_tick} (stuck local receipt or partial trace; round "
+                    f"{state.round} offer {state.offer})"
                 )
+            capture_skew_end = state.receipt_row + CAPTURE_READY_SKEW_TICKS
+            for row_index in range(state.receipt_row + 1, release_row):
+                if row_index <= capture_skew_end:
+                    continue
+                if ready_series[worker][row_index] > 0:
+                    raise AssertionError(
+                        f"worker {worker} returned ready prematurely at tick "
+                        f"{int(rows[row_index].tick)} before releasing the receipt from tick "
+                        f"{state.receipt_tick} (round {state.round} offer {state.offer})"
+                    )
 
-            witness_end = (
-                state.idle_row + 1
-                if state.idle_row is not None
-                else next_receipt_row
-                if next_receipt_row is not None
-                else len(rows)
+            ready_start = max(release_row, capture_skew_end + 1)
+            idle_row = next(
+                (
+                    row_index
+                    for row_index in range(ready_start, window_end)
+                    if ready_series[worker][row_index] > 0
+                ),
+                None,
             )
-            witnessed = False
-            for row_index in range(state.receipt_row, min(witness_end, len(rows))):
+            if idle_row is None and next_receipt_row is not None:
+                raise AssertionError(
+                    f"worker {worker} missing readiness witness: no ready return after "
+                    f"releasing the receipt from tick {state.receipt_tick} before the next "
+                    f"receipt at tick {next_receipt_tick} (overlapping assignment windows; "
+                    f"round {state.round} offer {state.offer})"
+                )
+            if idle_row is None:
+                raise AssertionError(
+                    f"worker {worker} missing readiness witness: final assignment from receipt "
+                    f"tick {state.receipt_tick} is unresolved at the settlement boundary at tick "
+                    f"{boundary_tick} (partial or incomplete trace; round {state.round} offer "
+                    f"{state.offer})"
+                )
+            state.idle_row = idle_row
+            idle_tick = int(rows[idle_row].tick)
+            state.ready_tick = idle_tick
+
+            latched_row: int | None = None
+            busy = False
+            for row_index in range(state.receipt_row, idle_row + 1):
                 row = rows[row_index]
                 recipe_map = _strict_recipe_map(
                     observed_port_map(row, "output", ports[f"recipe_{worker}"])
@@ -959,33 +1043,85 @@ def _audit_assignments(
                 remaining_map = _strict_recipe_map(
                     observed_port_map(row, "output", ports[f"remaining_work_{worker}"])
                 )
-                if recipe_map == {state.recipe: 1} and remaining_map == {
-                    state.recipe: state.assigned
-                }:
+                if (
+                    latched_row is None
+                    and recipe_map == {state.recipe: 1}
+                    and remaining_map == {state.recipe: state.assigned}
+                ):
+                    latched_row = row_index
                     state.latched_tick = int(row.tick)
-                    witnessed = True
+                if latched_row is not None:
+                    worker_busy = busy_series[worker]
+                    if worker_busy is not None:
+                        if worker_busy[row_index] > 0:
+                            busy = True
+                    elif remaining_map:
+                        busy = True
+                if latched_row is not None and busy:
                     break
-            if not witnessed:
+            if latched_row is None:
                 raise AssertionError(
                     f"worker {worker} did not expose captured recipe {state.recipe!r} and "
-                    f"count {state.assigned} for round {state.round} offer {state.offer}"
+                    f"count {state.assigned} for round {state.round} offer {state.offer} after "
+                    f"receipt at tick {state.receipt_tick}"
+                )
+            if not busy:
+                raise AssertionError(
+                    f"worker {worker} has no evidence of going busy for round {state.round} "
+                    f"offer {state.offer} between capture at tick {state.latched_tick} and "
+                    f"readiness at tick {idle_tick}"
                 )
 
-            if state.idle_row is not None:
-                idle_tick = int(rows[state.idle_row].tick)
-                produced = sum(
-                    count
-                    for tick, event_worker, recipe, count in native_events
-                    if event_worker == worker
-                    and recipe == state.recipe
-                    and state.receipt_tick <= tick < idle_tick
+            produced = sum(
+                count
+                for tick, event_worker, recipe, count in native_events
+                if event_worker == worker
+                and recipe == state.recipe
+                and state.receipt_tick <= tick < idle_tick
+            )
+            if produced < state.assigned:
+                raise AssertionError(
+                    f"worker {worker} returned ready prematurely at tick {idle_tick} before "
+                    f"sufficient independent native completions for round {state.round} offer "
+                    f"{state.offer}: assigned {state.assigned} {state.recipe!r} after receipt at "
+                    f"tick {state.receipt_tick}, observed {produced} native completions"
                 )
-                if produced < state.assigned:
-                    raise AssertionError(
-                        f"worker {worker} released early at tick {idle_tick}: round "
-                        f"{state.round} offer {state.offer} assigned {state.assigned}, native "
-                        f"{produced}"
-                    )
+
+    for row_index, value in enumerate(aggregate_accepted):
+        tick = int(rows[row_index].tick)
+        if value < 0 or value > worker_count:
+            raise AssertionError(
+                f"aggregate accepted receipt at tick {tick} is {value}, expected 0..{worker_count}"
+            )
+        if value:
+            start = max(0, row_index - aggregate_skew)
+            if not any(
+                accepted_series[worker][candidate] > 0
+                for worker in range(worker_count)
+                for candidate in range(start, row_index + 1)
+            ):
+                raise AssertionError(
+                    f"aggregate accepted receipt is stuck at {value} at tick {tick} with no "
+                    f"local worker receipt within the measured {aggregate_skew}-tick skew"
+                )
+
+    settlement_tick = int(rows[-1].tick)
+    for worker in range(worker_count):
+        if accepted_series[worker][-1] != 0:
+            raise AssertionError(
+                f"worker {worker} local receipt is still held at the settlement boundary at tick "
+                f"{settlement_tick} (stuck local receipt or partial trace)"
+            )
+        if ready_series[worker][-1] <= 0:
+            raise AssertionError(
+                f"worker {worker} is not ready at the settlement boundary at tick "
+                f"{settlement_tick} (final assignment unresolved or partial trace)"
+            )
+    if aggregate_accepted[-1] != 0:
+        raise AssertionError(
+            f"aggregate accepted receipt is still {aggregate_accepted[-1]} at the settlement "
+            f"boundary at tick {settlement_tick} (stuck aggregate receipt or partial trace)"
+        )
 
     for tick, worker, recipe, count in native_events:
         entries = by_worker[worker]

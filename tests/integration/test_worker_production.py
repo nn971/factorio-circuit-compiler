@@ -6,6 +6,7 @@ from functools import cache
 
 from factorio_circuit import SignalId, compile_circuit
 from factorio_circuit.production import (
+    WORKER_CELL_PLACEMENT,
     build_completion_bus,
     build_completion_reporters,
     build_worker_cell,
@@ -16,11 +17,12 @@ RECIPE = SignalId("recipe", "copper-cable")
 GEAR = SignalId("recipe", "iron-gear-wheel")
 PLATE = SignalId("item", "copper-plate")
 IRON = SignalId("item", "iron-plate")
+PRODUCT = SignalId("item", "iron-gear-wheel")
 
 
 @cache
 def _cell():
-    return compile_circuit(build_worker_cell())
+    return compile_circuit(build_worker_cell(), placement=WORKER_CELL_PLACEMENT)
 
 
 def _drive(
@@ -415,77 +417,153 @@ def _rearm_observations(
     retained_product: bool,
     shift: int = 0,
 ):
+    """Model an idle worker whose machine still holds residual material after a batch.
+
+    The host mirrors measured Factorio behavior: the sanitized readback is the current recipe
+    ingredients plus actual machine contents, and clearing the recipe ejects those contents to
+    the output path (here the recovered/public bucket). A second offer is presented only after
+    the cell has returned ready, so the test exercises the autonomous evacuation and the clean
+    latch bound to the next offer rather than a capture during the drain.
+    """
+
     simulator = PhysicalSimulator(result.physical_circuit)
     names = [port.name for port in result.physical_circuit.outputs]
+    machine_recipe: SignalId | None = None
+    machine_contents: dict[SignalId, int] = {}
+    recovered: dict[SignalId, int] = {}
     remaining = 0
     rows = []
-    for tick in range(330 + shift):
-        present = tick < 34 + shift or 208 + shift <= tick < 245 + shift
-        selected = int(2 + shift <= tick < 32 + shift or 210 + shift <= tick < 243 + shift)
-        contents = (
-            2 if 82 + shift <= tick < 108 + shift else residual_plates if tick >= 108 + shift else 0
+    first_offer = (2 + shift, 34 + shift)
+    complete_tick = 140 + shift
+    inject_tick = 150 + shift
+    second_start: int | None = None
+    second_end: int | None = None
+    captured = False
+    busy_seen = False
+    second_captured = False
+    for tick in range(1400 + shift):
+        if tick == inject_tick:
+            assert machine_recipe == GEAR
+            _add_items(machine_contents, {IRON: residual_plates})
+            if retained_product:
+                _add_items(machine_contents, {PRODUCT: 1})
+        selected = first_offer[0] <= tick < first_offer[1] or (
+            second_start is not None
+            and second_end is not None
+            and second_start <= tick < second_end
         )
-        readback = {IRON: 2 + contents} if tick >= 35 + shift else {}
-        if retained_product and 108 + shift <= tick < 280 + shift:
-            readback[SignalId("item", "iron-gear-wheel")] = 1
+        readback = dict(_RECIPE_INGREDIENTS.get(machine_recipe, {}))
+        _add_items(readback, machine_contents)
         out = dict(
             zip(
                 names,
                 simulator.step(
                     {
-                        "job": {GEAR: 1} if present else {},
+                        "job": {GEAR: 1} if selected else {},
                         "valid": selected,
                         "selected": selected,
                         "ingredients": readback,
                         "remaining_count": remaining,
-                        "completed": {GEAR: 1} if tick >= 116 + shift else {},
-                        "working": int(82 + shift <= tick < 108 + shift),
+                        "completed": {GEAR: 1} if tick >= complete_tick else {},
+                        "working": 0,
                         "feeder_contents": {},
                     }
                 ),
                 strict=True,
             )
         )
+        output_recipe = _recipe_identity(out["recipe"])
+        if output_recipe != machine_recipe:
+            _add_items(recovered, machine_contents)
+            machine_contents.clear()
+            machine_recipe = output_recipe
         remaining = sum(out["remaining_work"].values())
         rows.append(out)
-    return rows
+        if out["accepted"]:
+            captured = True
+            if second_start is not None and tick >= second_start:
+                second_captured = True
+        if captured and second_start is None:
+            if out["ready"] == 0:
+                busy_seen = True
+            elif busy_seen and out["ready"] == 1:
+                second_start = tick + 1
+                second_end = second_start + 120
+        if second_captured and second_end is not None and tick > second_end + 40:
+            break
+    assert second_start is not None, "worker never returned ready for the next offer"
+    return rows, recovered
 
 
-def test_worker_clean_latch_ignores_stale_machine_contents() -> None:
+def test_worker_evacuates_idle_residual_then_clean_latches_repeated_recipe() -> None:
     result = _cell()
-    expected = [
-        (0, False, {IRON: 2}),
-        (1, False, {IRON: 1}),
-        (0, True, {IRON: 2}),
+    cases = [
+        (0, False),
+        (1, False),
+        (0, True),
+        (1, True),
     ]
-    for residual, retained, demand in expected:
-        rows = _rearm_observations(
+    for residual, retained in cases:
+        rows, recovered = _rearm_observations(
             result,
             residual_plates=residual,
             retained_product=retained,
         )
-        assert rows[300]["demand"] == demand, (residual, retained, rows[300]["demand"])
-        assert rows[319]["demand"] == demand, (residual, retained, rows[319]["demand"])
+        expected_recovered: dict[SignalId, int] = {}
+        if residual:
+            expected_recovered[IRON] = residual
+        if retained:
+            expected_recovered[PRODUCT] = 1
+        assert recovered == expected_recovered, (residual, retained, recovered)
+        has_residual = bool(residual or retained)
+        cleared = [row for row in rows if row["recipe"] == {} and row["report_recipe"] == {GEAR: 1}]
+        if has_residual:
+            # The recipe clears and the item is recovered while the trusted reporting identity
+            # stays on the old recipe and no new ingredient demand is issued.
+            assert cleared, (residual, retained)
+            assert all(not row["demand"] for row in cleared), (residual, retained)
+            # Readiness is only restored with the recipe still cleared, i.e. after the clean
+            # observations and not before the residual was evacuated.
+            assert any(
+                row["recipe"] == {} and row["ready"] == 1 and row["accepted"] == 0 for row in rows
+            ), (residual, retained)
+        else:
+            # The clean fast path leaves the already-latched recipe in place.
+            assert not cleared, (residual, retained)
+        # The repeated recipe received a fresh clean latch after the offered job.
+        assert rows[-1]["recipe"] == {GEAR: 1}
+        assert rows[-1]["report_recipe"] == {GEAR: 1}
+        assert rows[-1]["demand"] == {IRON: 2}, (residual, retained, rows[-1]["demand"])
 
 
-def test_worker_clean_latch_is_independent_of_worker_clock_phase() -> None:
+def test_worker_autonomous_evacuation_latch_is_independent_of_worker_clock_phase() -> None:
     result = _cell()
     period = result.state_timing.uniform_period
-    assert period == 13
+    assert period > 0
     for shift in range(period):
-        for residual, retained, demand in (
-            (0, False, {IRON: 2}),
-            (1, False, {IRON: 1}),
-            (0, True, {IRON: 2}),
+        for residual, retained in (
+            (1, False),
+            (0, True),
+            (1, True),
         ):
-            rows = _rearm_observations(
+            rows, recovered = _rearm_observations(
                 result,
                 residual_plates=residual,
                 retained_product=retained,
                 shift=shift,
             )
-            # Vary the final completion and next-offer timing across every worker clock phase.
-            assert rows[-1]["demand"] == demand, (shift, residual, retained, rows[-1]["demand"])
+            expected_recovered: dict[SignalId, int] = {}
+            if residual:
+                expected_recovered[IRON] = residual
+            if retained:
+                expected_recovered[PRODUCT] = 1
+            assert recovered == expected_recovered, (shift, residual, retained, recovered)
+            assert all(
+                not row["demand"]
+                for row in rows
+                if row["recipe"] == {} and row["report_recipe"] == {GEAR: 1}
+            ), (shift, residual, retained)
+            assert rows[-1]["demand"] == {IRON: 2}, (shift, residual, retained, rows[-1]["demand"])
             assert rows[-1]["recipe"] == {GEAR: 1}
 
 
@@ -652,9 +730,8 @@ def test_worker_waits_for_feeder_hand_before_evacuating_a_partial_residual() -> 
 def test_worker_cleanup_is_independent_of_worker_clock_phase() -> None:
     result = _cell()
     period = result.state_timing.uniform_period
-    assert period == 13
-    # The corrected worker period is 13 ticks; sweep every phase (including the ten phases that
-    # existed before the cleanup-state logic was added).
+    assert period > 0
+    # Sweep every phase of the actual worker period (re-measured after each worker change).
     for shift in range(period):
         rows, recovered = _cleanup_observations(result, shift=shift)
         assert recovered == {IRON: 1}, shift

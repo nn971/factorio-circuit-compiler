@@ -31,6 +31,7 @@ from factorio_circuit.devices._blueprint import encode_blueprint
 from factorio_circuit.production import (
     DEFAULT_DRAIN_STEPS,
     DEFAULT_SETTLE_STEPS,
+    WORKER_CELL_PLACEMENT,
     build_completion_bus,
     build_completion_reporters,
     build_worker_cell,
@@ -136,7 +137,8 @@ def _compiled_modules(
             build_worker_cell(
                 settle_steps=settle_steps,
                 drain_steps=drain_steps,
-            )
+            ),
+            placement=WORKER_CELL_PLACEMENT,
         ),
     )
     reporters = compiled_module(

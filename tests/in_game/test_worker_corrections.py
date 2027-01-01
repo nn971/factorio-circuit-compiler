@@ -608,6 +608,103 @@ def test_late_requester_delivery_after_request_clear_is_removed_without_contamin
     assert not final.probes["output_inserter_0"]["fields"].get("held_stack")
 
 
+def test_idle_residual_is_evacuated_without_offers_then_gear_round_delivers(
+    engine: EngineEnvironment,
+) -> None:
+    # Two transport-belt jobs consume the two public gears and the two public iron plates.
+    # During the post-craft drain, one extra iron plate is injected directly into each machine:
+    # a partial old-recipe stack with no public iron or gear anywhere. No new offer is issued
+    # until the workers have autonomously cleared the recipe, evacuated both plates to the
+    # provider and returned ready. A later public gear round then consumes the recovered plates.
+    rounds = (
+        (
+            {"recipe:transport-belt:normal": 1},
+            {"recipe:transport-belt:normal": 1},
+        ),
+        ({"recipe:iron-gear-wheel:normal": 1},),
+    )
+    stock = {"iron-plate": 2, "iron-gear-wheel": 2}
+    injections = [(0, 850, "iron-plate", 1), (1, 850, "iron-plate", 1)]
+    pool, outcome = _injected_workers_run(
+        engine,
+        rounds=rounds,
+        case="worker_idle_residual_evacuation",
+        stock=stock,
+        injections=injections,
+        round_settle_ticks=4,
+    )
+    analysis = analyze_production(
+        outcome.artifacts,
+        rounds,
+        initial_stock={"iron-plate": 4, "iron-gear-wheel": 2},
+        pool=pool,
+    )
+    assert analysis.accepted_jobs == 3
+    assert dict(analysis.accepted_crafts) == {BELT: 2, GEAR: 1}
+    assert dict(analysis.actual_crafts) == {BELT: 2, GEAR: 1}
+    assert dict(analysis.excess_crafts) == {}
+    assert all(not extra for extra in analysis.per_assignment_extra)
+    assert dict(analysis.reconciliation) == {}
+    assert analysis.peak_concurrent_workers == 2
+    assignments = analysis.assignments
+    assert [record.recipe for record in assignments] == [BELT, BELT, GEAR]
+    first_gear_accept = assignments[2].accepted_tick
+
+    ports = pool_ports_by_name(pool)
+    rows = outcome.artifacts.trace.rows
+    stock_port = ports["stock"]
+    # Before the cleanup decision both machines hold the injected residual and the public
+    # stock has no iron or gear.
+    residual_rows = [
+        row
+        for row in rows
+        if row.tick < first_gear_accept
+        and _probe_inventory_count(row, "machine_0", "crafter_input", "iron-plate") == 1
+        and _probe_inventory_count(row, "machine_1", "crafter_input", "iron-plate") == 1
+        and item_map_from_row(row, stock_port).get("iron-plate", 0) == 0
+        and item_map_from_row(row, stock_port).get("iron-gear-wheel", 0) == 0
+    ]
+    assert residual_rows
+    # Both recipes clear while the workers are still busy, no ingredient demand is issued and
+    # the trusted reporting identity delays any retag until the clean latch.
+    for worker in range(2):
+        cleared_rows = [
+            row
+            for row in rows
+            if row.tick < first_gear_accept
+            and _port_names(row, ports[f"recipe_{worker}"]) == set()
+            and _probe_inventory_count(row, f"machine_{worker}", "crafter_input", "iron-plate") <= 1
+        ]
+        assert cleared_rows, worker
+        assert all(not _port_names(row, ports[f"demand_{worker}"]) for row in cleared_rows), worker
+    # Both plates reach the provider before the gear round is offered; no extra belt was made.
+    recovery_row = next(
+        row
+        for row in rows
+        if row.tick < first_gear_accept
+        and item_map_from_row(row, stock_port).get("iron-plate", 0) == 2
+        and item_map_from_row(row, stock_port).get("iron-gear-wheel", 0) == 0
+    )
+    assert recovery_row.tick < first_gear_accept
+    assert item_map_from_row(recovery_row, stock_port).get("transport-belt", 0) == 4
+    assert all(record.accepted_tick < recovery_row.tick for record in assignments[:2])
+    assert all(
+        _probe_inventory_count(recovery_row, f"machine_{worker}", "crafter_input", "iron-plate")
+        == 0
+        for worker in range(2)
+    )
+    # The later public gear job consumes the recovered plates and delivers the gear.
+    final = rows[-1]
+    assert dict(item_map_from_row(final, stock_port)) == {
+        "iron-gear-wheel": 1,
+        "transport-belt": 4,
+    }
+    for worker in range(2):
+        assert final.probes[f"machine_{worker}"]["inventories"].get("crafter_input") == {}
+        assert not final.probes[f"input_inserter_{worker}"]["fields"].get("held_stack")
+        assert not final.probes[f"output_inserter_{worker}"]["fields"].get("held_stack")
+
+
 def _feeder_hand_fixture(engine: EngineEnvironment, run_id: str):
     device = AssemblerDevice(
         separate_feed_enable=True,

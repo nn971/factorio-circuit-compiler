@@ -53,6 +53,8 @@ def _ports() -> tuple[PortBinding, ...]:
                 _port(f"recipe_{worker}", "output", None),
                 _port(f"remaining_work_{worker}", "output", None),
                 _port(f"completed_{worker}", "output", None),
+                _port(f"enable_{worker}", "output", "signal-A"),
+                _port(f"working_{worker}", "output", "signal-A"),
             ]
         )
     return tuple(ports)
@@ -103,6 +105,8 @@ def _row(
     request: int,
     offer: dict[str, int],
     valid: int,
+    enable: list[int] | None = None,
+    working: list[int] | None = None,
     round_complete: bool = False,
 ) -> TraceRow:
     outputs = {
@@ -125,6 +129,8 @@ def _row(
         outputs[f"recipe_{worker}"] = _observation(recipe_ports[worker])
         outputs[f"remaining_work_{worker}"] = _observation(remaining[worker])
         outputs[f"completed_{worker}"] = _observation(completed[worker])
+        outputs[f"enable_{worker}"] = _observation(_scalar((enable or [0, 0])[worker]))
+        outputs[f"working_{worker}"] = _observation(_scalar((working or [0, 0])[worker]))
         probes[f"machine_{worker}"] = {
             "fields": {
                 "recipe": recipes[worker],
@@ -206,6 +212,10 @@ def _known_good_trace() -> SimpleNamespace:
             _vector(gear=1) if index >= 4 else {},
             _vector(cable=1) if index >= 7 else {},
         ]
+        enable = [
+            1 if 4 <= index < 40 else 0,
+            1 if 7 <= index < 42 else 0,
+        ]
         remaining = [
             _vector(gear=1) if 4 <= index < 28 else {},
             _vector(cable=1) if 7 <= index < 29 else {},
@@ -228,6 +238,7 @@ def _known_good_trace() -> SimpleNamespace:
                 request=request,
                 offer=offer,
                 valid=valid,
+                enable=enable,
                 round_complete=index == 44,
             )
         )
@@ -243,6 +254,67 @@ def _analysis(trace, rounds=(({GEAR_KEY: 1}, {CABLE_KEY: 1}),)):
     )
 
 
+def _two_capture_trace() -> SimpleNamespace:
+    """Native-backed trace with two sequential captures on worker 0."""
+
+    rows: list[TraceRow] = []
+    for index in range(100):
+        receipt = index in (2, 50)
+        accepted = [int(2 <= index < 10 or 50 <= index < 58), 0]
+        owner = 1 if (2 <= index < 10 or 50 <= index < 58) else 0
+        ready = [int(index < 3 or 40 <= index <= 50 or index >= 90), 1]
+        finished = _vector(gear=1) if index in (28, 78) else {}
+        finished_valid = 1 if index in (28, 78) else 0
+        completed = [
+            _vector(gear=2) if index >= 78 else _vector(gear=1) if index >= 28 else {},
+            {},
+        ]
+        total = _vector(gear=2) if index >= 80 else _vector(gear=1) if index >= 30 else {}
+        stock = (
+            _vector(gear_item=2) if index == 99 else _vector(gear_item=1) if index == 45 else None
+        )
+        products = [int(index >= 20) + int(index >= 70), 0]
+        recipe_ports = [_vector(gear=1) if index >= 4 else {}, {}]
+        remaining = [
+            _vector(gear=1) if (4 <= index < 20 or 52 <= index < 70) else {},
+            {},
+        ]
+        enable = [int(4 <= index < 40 or 52 <= index < 90), 0]
+        row = _row(
+            index,
+            accepted=accepted,
+            ready=ready,
+            owner=owner,
+            finished=finished,
+            finished_valid=finished_valid,
+            completed=completed,
+            total=total,
+            stock=stock,
+            products=products,
+            recipes=[GEAR, CABLE],
+            recipe_ports=recipe_ports,
+            remaining=remaining,
+            request=1 if receipt else 0,
+            offer={GEAR_KEY: 1} if receipt else {},
+            valid=1 if receipt else 0,
+            enable=enable,
+            round_complete=index in (45, 99),
+        )
+        row.raw["sequence"]["round"] = 1 if index < 50 else 2
+        row.raw["sequence"]["offer"] = 1
+        rows.append(row)
+    return SimpleNamespace(trace=SimpleNamespace(rows=tuple(rows)))
+
+
+def _two_capture_analysis(trace):
+    return analyze_production(
+        trace,
+        (({GEAR_KEY: 1},), ({GEAR_KEY: 1},)),
+        initial_stock={"iron-plate": 4},
+        pool=_fake_pool(),
+    )
+
+
 def test_valid_synthetic_trace_passes_independent_completion_audit() -> None:
     analysis = _analysis(_known_good_trace())
     assert dict(analysis.actual_crafts) == {GEAR: 1, CABLE: 1}
@@ -250,6 +322,18 @@ def test_valid_synthetic_trace_passes_independent_completion_audit() -> None:
     assert [record.worker for record in analysis.assignments] == [0, 1]
     assert [record.recipe for record in analysis.assignments] == [GEAR, CABLE]
     assert [record.native_crafts for record in analysis.assignments] == [1, 1]
+    assert all(not extra for extra in analysis.per_assignment_extra)
+    assert dict(analysis.reconciliation) == {}
+
+
+def test_valid_sequential_captures_release_and_rearm_between_jobs() -> None:
+    analysis = _two_capture_analysis(_two_capture_trace())
+    assert [record.worker for record in analysis.assignments] == [0, 0]
+    assert [record.recipe for record in analysis.assignments] == [GEAR, GEAR]
+    assert [record.accepted_tick for record in analysis.assignments] == [1002, 1050]
+    assert [record.ready_tick for record in analysis.assignments] == [1040, 1090]
+    assert [record.native_crafts for record in analysis.assignments] == [1, 1]
+    assert dict(analysis.actual_crafts) == {GEAR: 2}
     assert all(not extra for extra in analysis.per_assignment_extra)
     assert dict(analysis.reconciliation) == {}
 
@@ -300,6 +384,127 @@ def test_audit_rejects_duplicate_receipt_edge() -> None:
     _set_output(row, "ready_0", {"virtual:signal-A:normal": 1})
     _set_output(row, "owner", {"virtual:signal-G:normal": 1})
     with pytest.raises(AssertionError, match="unique receipt edges"):
+        _analysis(trace)
+
+
+def test_audit_rejects_suppressed_readiness_after_capture() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if row.index >= 3:
+            _set_output(row, "ready_0", {})
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 missing readiness witness: final assignment from receipt tick 1002 "
+            "is unresolved at the settlement boundary at tick 1044"
+        ),
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_local_receipt_held_through_settlement() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if row.index >= 2:
+            _set_output(row, "accepted_0", _scalar(1, "signal-G"))
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 missing release witness: local receipt from tick 1002 is still held "
+            "at the settlement boundary at tick 1044"
+        ),
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_stuck_local_receipt_combined_with_missing_readiness() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if row.index >= 2:
+            _set_output(row, "accepted_0", _scalar(1, "signal-G"))
+        if row.index >= 3:
+            _set_output(row, "ready_0", {})
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 missing release witness: local receipt from tick 1002 is still held "
+            "at the settlement boundary at tick 1044"
+        ),
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_second_capture_before_release_rearm_interval() -> None:
+    trace = _two_capture_trace()
+    for row in trace.trace.rows:
+        if 40 <= row.index < 50:
+            _set_output(row, "ready_0", {})
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 missing readiness witness: no ready return after releasing the receipt "
+            "from tick 1002 before the next receipt at tick 1050"
+        ),
+    ):
+        _two_capture_analysis(trace)
+
+
+def test_audit_rejects_stuck_aggregate_receipt() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if row.index >= 30:
+            _set_output(row, "accepted", _scalar(1, "signal-B"))
+    with pytest.raises(
+        AssertionError,
+        match=r"aggregate accepted receipt is stuck at 1 at tick 1030",
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_missing_evidence_of_going_busy() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        _set_output(row, "enable_0", {})
+        _set_output(row, "working_0", {})
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 has no evidence of going busy for round 1 offer 1 between capture at "
+            "tick 1004 and readiness at tick 1040"
+        ),
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_ready_return_before_receipt_release() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if 4 <= row.index < 10:
+            _set_output(row, "accepted_0", _scalar(1, "signal-G"))
+        if row.index == 8:
+            _set_output(row, "ready_0", _scalar(1))
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 returned ready prematurely at tick 1008 before releasing the receipt "
+            "from tick 1002"
+        ),
+    ):
+        _analysis(trace)
+
+
+def test_audit_rejects_readiness_before_sufficient_native_completions() -> None:
+    trace = _known_good_trace()
+    for row in trace.trace.rows:
+        if 10 <= row.index < 40:
+            _set_output(row, "ready_0", _scalar(1))
+    with pytest.raises(
+        AssertionError,
+        match=(
+            "worker 0 returned ready prematurely at tick 1010 before sufficient independent "
+            "native completions"
+        ),
+    ):
         _analysis(trace)
 
 

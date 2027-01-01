@@ -158,8 +158,15 @@ machine and feeder hand have been clean for two consecutive worker observations.
 old-recipe set may finish as an extra old craft under the old identity; a partial residual is
 not topped up. Once no old craft can start and the feeder hand is empty, the worker clears the
 machine recipe; Factorio moves the residual input to the output path/provider, and the worker
-then commands and latches the new recipe. Cleanup issues no new ingredient demand, so all
-workers can clean concurrently without mutual ingredient dependencies. It runs an anonymously
+then commands and latches the new recipe. Cleanup also runs autonomously at the end of an
+assignment: a worker that still holds residual material after its quiet drain clears the recipe
+without waiting for another offer, requires two clean observations before rearming, and forces a
+fresh clean latch on the next offer even when it repeats the recipe. Cleanup issues no new
+ingredient demand, so all workers can clean concurrently without mutual ingredient dependencies.
+The headless regression `test_idle_residual_is_evacuated_without_offers_then_gear_round_delivers`
+injects one partial iron plate into each of two belt machines during the drain and proves both
+plates become public, no extra belt is made, and the later gear round delivers from the recovered
+material. It runs an anonymously
 scheduled round, closes only after every compiled worker is ready, no receipt or completion
 Event is in flight, public stock is stable and every logistic robot is idle, and plans the next
 round from that settled public state. The harness uses deterministic prefix replay: Python serializes
@@ -170,10 +177,15 @@ exercises the stopping path without changing the lean result.
 
 The production audit does not trust the cumulative grand total. It anchors every native
 `products_finished` count and the machine's recipe, assigns each finish to the accepted job for
-that worker, checks unique receipt edges, captured recipe witness, no double booking, no early
-release and no unassigned completion, and separately reports shortages and excess. It compares
-each native batch against the public completion Event, the per-worker cumulative total and the
-shared total at the measured completion-path offsets in [the worker
+that worker, checks unique receipt edges, a captured recipe/count witness, busy evidence, receipt
+release, enough independent native completions, readiness before the next receipt or settlement
+boundary, and no unassigned completion, and separately reports shortages and excess. Missing
+release or readiness witnesses, stuck local or aggregate receipts, premature readiness,
+overlapping assignment windows and unresolved final assignments fail closed; partial-trace
+diagnostics are distinct from success. The audit uses measured capture-ready skew and aggregate
+receipt lag constants and does not trust the Lua round markers. It compares each native batch
+against the public completion Event, the per-worker cumulative total and the shared total at the
+measured completion-path offsets in [the worker
 contract](worker-contract.md). The offsets are 6, 8 and 8 ticks for one worker, 8, 8 and 10
 for two, and 10, 8 and 12 for four.
 
