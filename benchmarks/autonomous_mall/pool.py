@@ -324,7 +324,7 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
         for y in range(math.floor(min_y) - 8, math.ceil(max_y) + 9):
             for offset in (0.0,):
                 center = (x + offset, y + offset)
-                if not builder.position_is_free(center, half=(0.8, 0.8)):
+                if not builder.position_is_free(center, half=(0.7, 0.7)):
                     continue
                 covered = frozenset(
                     entity_id
@@ -334,8 +334,25 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
                 if covered:
                     candidates.append((center, covered))
 
-    covered: set[int] = set()
-    substations: list[int] = []
+    # Composed modules may already carry their own power infrastructure. Seed coverage and
+    # sources from existing substations so added hardware only needs incremental power rather
+    # than a duplicate grid over already-powered modules.
+    existing_substations = [
+        int(entity["entity_number"]) for entity in entities if entity.get("name") == "substation"
+    ]
+    existing_sources = [
+        _entity_center(entity)
+        for entity in entities
+        if entity.get("name") == "electric-energy-interface"
+    ]
+    covered = {
+        entity_id
+        for substation_id in existing_substations
+        for entity_id, (ex, ey) in positions.items()
+        if abs(ex - positions[substation_id][0]) <= 8.5
+        and abs(ey - positions[substation_id][1]) <= 8.5
+    }
+    substations: list[int] = list(existing_substations)
     while len(covered) < len(positions):
         best_index = -1
         best_gain = 0
@@ -360,7 +377,7 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
             for ix in range(math.floor((tx - 8.5) * 2), math.ceil((tx + 8.5) * 2) + 1):
                 for iy in range(math.floor((ty - 8.5) * 2), math.ceil((ty + 8.5) * 2) + 1):
                     candidate_center = (ix * 0.5, iy * 0.5)
-                    if not builder.position_is_free(candidate_center, half=(0.8, 0.8)):
+                    if not builder.position_is_free(candidate_center, half=(0.7, 0.7)):
                         continue
                     candidate_coverage = frozenset(
                         entity_id
@@ -389,19 +406,19 @@ def _add_power_infrastructure(builder: BlueprintBuilder) -> None:
         )
         substations.append(entity_id)
         covered.update(best_coverage)
-        new_box = (center[0] - 0.8, center[1] - 0.8, center[0] + 0.8, center[1] + 0.8)
+        new_box = (center[0] - 0.7, center[1] - 0.7, center[0] + 0.7, center[1] + 0.7)
         candidates = [
             (candidate_center, candidate_coverage)
             for candidate_center, candidate_coverage in candidates
             if not (
-                candidate_center[0] + 0.8 > new_box[0]
-                and candidate_center[0] - 0.8 < new_box[2]
-                and candidate_center[1] + 0.8 > new_box[1]
-                and candidate_center[1] - 0.8 < new_box[3]
+                candidate_center[0] + 0.7 > new_box[0]
+                and candidate_center[0] - 0.7 < new_box[2]
+                and candidate_center[1] + 0.7 > new_box[1]
+                and candidate_center[1] - 0.7 < new_box[3]
             )
         ]
 
-    sources: list[tuple[float, float]] = []
+    sources: list[tuple[float, float]] = list(existing_sources)
     for substation in substations:
         substation_position = _entity_center(
             next(
@@ -594,6 +611,11 @@ def build_worker_pool(
 
     _ensure_chest_coverage(builder, roboports, chest_ids)
 
+    # Place power before inter-module signal wiring. Compiler placement reserves 2x2 corridor
+    # footprints for substations; claiming those sites first keeps dense modules powered while
+    # route relays use the remaining working space.
+    _add_power_infrastructure(builder)
+
     # Internal signal wiring.
     for index in range(worker_count):
         cell_name = cell_names[index]
@@ -690,6 +712,11 @@ def build_worker_pool(
             description=f"worker {index} completed total",
         )
 
+    # Internal signal wiring adds relay constant combinators after the first power pass. Cover
+    # those new consumers too; otherwise their circuit wires can be unpowered even though the
+    # module hardware itself is covered.
+    _add_power_infrastructure(builder)
+
     controller_ports: list[PortBinding] = [
         _port_binding(builder.port("dispatcher", "request"), name="request"),
         _port_binding(builder.port("dispatcher", "offer"), name="offer"),
@@ -746,7 +773,6 @@ def build_worker_pool(
             ]
         )
 
-    _add_power_infrastructure(builder)
     _normalize_public_markers(builder, (*controller_ports, *diagnostic_ports))
 
     inner = builder.blueprint(label or f"Autonomous worker pool — {worker_count} workers")
