@@ -275,13 +275,13 @@ Measured on Factorio 2.1.28 with the committed layout:
 
 | Pool | Workers | Entities | Wires | Relays | Compose adapters | Footprint (tiles) | Area (tiles²) | Build (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| `build_worker_pool` | 1 | 742 | 867 | 254 | 10 | 93.4 × 88.8 | 8,293.92 | 26.758 |
-| `build_worker_pool` | 2 | 1,510 | 1,772 | 571 | 19 | 151.9 × 89.8 | 13,640.62 | 37.114 |
-| `build_worker_pool` | 4 | 3,082 | 3,614 | 1,230 | 39 | 156.9 × 141.8 | 22,248.42 | 91.060 |
+| `build_worker_pool` | 1 | 938 | 1,075 | 407 | 10 | 97.4 × 91.9 | 8,951.06 | 25.150 |
+| `build_worker_pool` | 2 | 1,899 | 2,184 | 873 | 19 | 156.9 × 95.4 | 14,968.26 | 52.509 |
+| `build_worker_pool` | 4 | 3,894 | 4,471 | 1,867 | 39 | 160.4 × 154.4 | 24,765.76 | 170.596 |
 
-Per cell: 439 entities, 594 wires, 110 relays, 313 implementation combinators (238 functional,
-75 phase-alignment), 16 port-marker entities, period 13 and 21.378 s compile. Output phases
-(ticks): accepted 4, demand 8, enable 5, feeder_enable 9, ready 6, recipe 15, remaining_work 5,
+Per cell: 629 entities, 795 wires, 256 relays, 357 implementation combinators (260 functional,
+97 phase-alignment), 16 port-marker entities, period 14 and 14.544 s compile. Output phases
+(ticks): accepted 4, demand 9, enable 6, feeder_enable 10, ready 6, recipe 16, remaining_work 4,
 report_recipe 0. Device per cell: 11 arithmetic conditioning combinators, 12 constant/port-marker
 combinators, one assembling machine, two bulk inserters, one requester and one passive provider
 chest (28 entities, 25 wires). Shared components, measured separately per worker count
@@ -302,21 +302,22 @@ include opaque device hardware, power/logistics infrastructure and other pool-ad
 
 | Cost category | 1 worker | 2 workers | 4 workers |
 | --- | ---: | ---: | ---: |
-| Worker functional logic (combinators) | 238 | 476 | 952 |
+| Worker functional logic (combinators) | 260 | 520 | 1,040 |
 | Dispatch functional logic (combinators) | 19 | 24 | 35 |
 | Completion reporting functional logic (combinators) | 10 | 21 | 37 |
-| Timing alignment (combinators) | 92 | 185 | 384 |
+| Timing alignment (combinators) | 114 | 229 | 472 |
 | Signal adaptation: compose / port markers / device conditioning | 10 / 51 / 11 | 19 / 90 / 22 | 39 / 168 / 44 |
-| Routing: module relays + inter-module relays | 117 + 137 | 226 + 345 | 454 + 776 |
-| Routing: module wires + inter-module wires | 701 + 166 | 1,371 + 401 | 2,726 + 888 |
+| Routing: module relays + inter-module relays | 263 + 144 | 518 + 355 | 1,038 + 829 |
+| Routing: module wires + inter-module wires | 902 + 173 | 1,773 + 411 | 3,530 + 941 |
 | Assembler device hardware + stock reader | 5 + 1 | 10 + 1 | 20 + 1 |
-| Pool infrastructure hardware | 51 | 92 | 175 |
+| Pool infrastructure hardware | 50 | 91 | 174 |
 
 Entity, wire, relay and combinator counts are deterministic for the committed layout; the
 build and compile seconds above are sample wall times.
 
-These are the corrected Milestone L baseline costs; no footprint, routing, transport or
-throughput optimization has been applied for Milestone N.
+These are the current Milestone L baseline costs after the scalar-select lane-isolation
+correctness fix; that fix increases worker-cell timing and relay overhead. No footprint, routing,
+transport or throughput optimization has been applied for Milestone N.
 
 The real-engine production acceptance is:
 
@@ -359,3 +360,101 @@ residual without any cleanup ingredient demand and complete the gear round. The 
 ingredient latch, machine-contents and feeder-hand subtraction, clear-recipe cleanup, progress
 assumptions and `each + 0` remaining-count sum are documented in
 [the worker contract](../docs/worker-contract.md).
+
+## Autonomous mall controller
+
+The M controller is compiled by the ordinary Level/state pipeline and composed with the L worker
+pool and one shared powered recipe-reader assembler. Its contract is
+[the autonomous controller contract](../docs/autonomous-controller.md). The generator composes a
+rigid pool module, a compiled controller module, a reader device, explicit power and logistic
+coverage, and reach-safe inter-module wiring; no offer sequence, target, stock or case constant is
+embedded in the hardware.
+
+Generate a composed blueprint and its port map:
+
+```bash
+uv run python -m benchmarks.autonomous_mall.closed_loop --workers 2 \
+  --output mall-closed-loop.txt --port-map mall-closed-loop-ports.json
+```
+
+The generator is deterministic for the committed compiler, pool and metadata. Controller and
+composed builds are Python/layout work measured in minutes, not in-game actions. The independent
+closed-loop audit is in `benchmarks/autonomous_mall/closed_loop_production.py`; engine acceptance
+is in `tests/in_game/test_autonomous_mall.py`, with metadata, reference-policy and audit-mutation
+tests in `tests/benchmarks/autonomous_mall/`.
+
+### Controller, reader and composition costs
+
+Measured on the committed implementation. The controller circuit is identical for one, two and
+four workers; worker count is an input-bound constant.
+
+| Component | Entities | Implementation combinators | Relays | Wires | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Controller | 707 | 684 (503 functional, 181 timing alignment) | 1,280 | 2,615 | 23 port markers, 31 non-marker constant-combinator sources, 18 FreezeReg registers, period 15 |
+| Recipe reader | 25 | 10 conditioning | 0 | 23 | 10 port markers, 1 assembler, 2 bulk inserters, 2 chests |
+
+The 31 controller constant-combinator sources encode the catalogue item/recipe ranks, product
+yields, raw/supported masks, mode constants and fixed accounting lanes. Controller compilation is
+about 47 s per worker count on the measured machine; this is informational Python/layout time.
+
+| Closed loop | Entities | Wires | Relays | Substations | Energy interfaces | Roboports | Logistic chests | Footprint (tiles) | Area (tiles²) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| 1 worker | 3,145 | 3,853 | 1,813 | 64 | 45 | 6 | 5 | 128.4 × 172.9 | 22,200.36 |
+| 2 workers | 4,117 | 4,972 | 2,289 | 89 | 60 | 7 | 8 | 168.9 × 176.4 | 29,793.96 |
+| 4 workers | 6,115 | 7,260 | 3,284 | 134 | 95 | 10 | 14 | 172.4 × 235.4 | 40,582.96 |
+
+Composed totals include the L worker pool, controller, shared reader, inter-module wiring and
+power/logistics infrastructure. Each composition was checked for serialized collision and
+wire-reach structure, red/green connectivity, complete substation coverage of every non-power
+entity, an in-range energy source for every substation, roboport coverage of every logistic chest
+and a connected roboport network. Inter-module wiring adds relay constant combinators; the
+generator therefore runs a power pass after that wiring as well as before it, so the relays are
+powered rather than only the module hardware.
+
+The real-engine acceptance includes the exact lean five-fast-splitter reference, surplus stock,
+changed input, reused worker slots, zero and already-met targets, post-settlement target change,
+raw-shortage blocking with controlled stock restoration, unsupported-target fault recovery, a full
+four-worker first-window capture, controller-input replay through a fresh standalone controller
+module, and every independent conservation/protocol/policy check described in the controller
+contract. `tests/in_game/test_autonomous_mall.py` is the permanent acceptance entry point.
+
+### Production timing and scheduling history
+
+Measured on the final two- and four-worker compositions in real Factorio 2.1.28 worlds. Elapsed
+ticks span the recorded trace; worker occupation is the sum of each assignment's
+`ready - accepted` interval divided by `workers × elapsed_ticks` and therefore includes
+inter-assignment cleanup and idle time. Zero and already-met targets settle without dispatch.
+
+| Workload | Workers | Offers | Assigned crafts | Elapsed ticks | Peak concurrent | Worker occupation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lean five fast splitters | 2 | 6 | 268 | 26,277 | 2 | 54.1% |
+| Surplus stock | 2 | 6 | 268 | 27,087 | 2 | 53.0% |
+| Changed input | 2 | 7 | 50 | 13,722 | 2 | 37.1% |
+| Worker-slot reuse | 2 | 3 | 102 | 6,612 | 2 | 66.2% |
+| Zero target | 2 | 0 | 0 | 87 | 0 | 0.0% |
+| Already-met target | 2 | 0 | 0 | 87 | 0 | 0.0% |
+| Target change after settlement | 2 | 8 | 54 | 16,602 | 2 | 34.3% |
+| Raw shortage and restoration | 2 | 9 | 54 | 19,527 | 2 | 30.2% |
+| Fault recovery | 2 | 6 | 268 | 29,127 | 2 | 50.1% |
+| Four-worker changed input | 4 | 7 | 50 | 17,997 | 4 | 24.6% |
+
+The measured lean and four-worker scheduling histories (window snapshot tick; offer payload;
+receipt tick/worker) are:
+
+| Case | Snapshot | Offers | Receipts |
+| --- | ---: | --- | --- |
+| Lean, 2 workers | 536 | cable × 113, gear × 60 | cable 579/w0, gear 817/w1 |
+| Lean | 8,801 | circuit × 75, belt × 10 | circuit 8,839/w0, belt 9,091/w1 |
+| Lean | 18,401 | splitter × 5 | splitter 18,443/w0 |
+| Lean | 22,436 | fast-splitter × 5 | fast-splitter 22,475/w0 |
+| Four workers | 536 | cable × 21, gear × 10, circuit × 1, belt × 2 | cable 579/w0, gear 817/w1, circuit 1,069/w2, belt 1,335/w3 |
+| Four workers | 5,471 | circuit × 14 | circuit 5,521/w0 |
+| Four workers | 9,386 | splitter × 1 | splitter 9,427/w0 |
+| Four workers | 15,491 | fast-splitter × 1 | fast-splitter 15,531/w0 |
+
+The four-worker first window captures all four workers before the short circuit and belt jobs
+finish. The two-worker target-change case issues `gear × 1` from the initial window
+(snapshot 596, receipt 635/w0), then after the target changes at tick 2,800 it replans to
+`fast-splitter × 1` with windows at 3,326, 7,346, 11,786 and 14,501. These are measured
+histories, not hard-coded gameplay contracts; the acceptance tests assert the reference policy
+windows and the structural/conservation invariants.

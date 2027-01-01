@@ -246,8 +246,10 @@ lossless clear-recipe cleanup and recipe-latch rules, held feeder-hand readback,
 completion auditing, blocked-output and adversarial all-worker cleanup-liveness recovery,
 late-delivery/trash handling, cadence controls, the guarded slot-reuse sender and real
 controller/worker-feedback replay through the compiled dispatcher. M compiles the controller and
-its product-yield ROM; N optimizes footprint, routing, transport and throughput. The pool
-generator, port map and categorized physical cost report are in `benchmarks/autonomous_mall/`;
-the production acceptance is in `tests/in_game/test_autonomous_workers.py`, with pool,
-correction, cadence and device coverage in the rest of `tests/in_game/` and
-`tests/benchmarks/autonomous_mall/`.
+its product-yield ROM on this contract; see
+[the controller contract](autonomous-controller.md). N optimizes footprint, routing, transport
+and throughput. The pool generator, port map and categorized physical cost report are in
+`benchmarks/autonomous_mall/`; the worker production acceptance is in
+`tests/in_game/test_autonomous_workers.py`, the closed-loop controller acceptance is in
+`tests/in_game/test_autonomous_mall.py`, and pool, correction, cadence and device coverage are in
+the rest of `tests/in_game/` and `tests/benchmarks/autonomous_mall/`.
