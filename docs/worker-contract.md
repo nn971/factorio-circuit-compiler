@@ -18,7 +18,9 @@ while assigned and does not capture a second job while the first is active, even
 holds `valid` through the complete craft. `ready` returns only after the receipt has cleared,
 the previous assignment has stopped draining, its reports can no longer be retagged and the
 worker state is safe for a recipe change. Readiness is independent of provider emptiness and
-logistic-stock visibility.
+logistic-stock visibility. It does not wait for a provider chest to be empty, but it does not
+declare a recipe change safe while old ingredients or products physically occupy the machine or
+the feeder inserter hand.
 
 The worker never contains a product table and does not receive an ingredient vector. It reads
 the per-craft ingredient vector from the configured assembler. The job vector's single lane is
@@ -48,11 +50,13 @@ occurrences as required.
 | `valid` | in | Stable offer flag held through receipt |
 | `completed` | in | Cumulative additive recipe vector from this worker's completion total |
 | `ingredients` | in | Current per-craft ingredient vector read from the assembler |
+| `feeder_contents` | in | Requester-to-machine inserter held stack (Level vector, HOLD mode) |
 | `working` | in | Assembler working Level |
 | `remaining_count` | in | Scalar sum of the open remaining-work recipe vector |
 | `accepted` | out | Held receipt for exactly one capture |
 | `ready` | out | Slot safely accepts a new job |
-| `recipe` | out | Normalized one-hot recipe identity for the assembler and reporter |
+| `recipe` | out | Machine recipe command; empty while a partial residual is evacuated |
+| `report_recipe` | out | Latched one-hot recipe identity used by the completion reporter |
 | `enable` | out | Assembler machine enable, low during recipe settling |
 | `feeder_enable` | out | Requester-to-machine feeder enable |
 | `demand` | out | Exact remaining-need requester setpoint |
@@ -73,30 +77,93 @@ recipe vector plus actual machine contents (input, in-craft, output and trash in
 The requester setpoint is therefore
 
 ```text
-contents = ingredients_readback - per_craft
-demand   = (per_craft * remaining_count - contents).positive()
+machine_contents   = ingredients_readback - per_craft
+available_contents = machine_contents + feeder_contents
+demand             = (per_craft * remaining_count - available_contents).positive()
 ```
 
-The feeder is enabled only while `demand` is positive. Material already in the machine counts
-against the remaining batch, so the controller does not request surplus after the batch and
-does not pull extra requester material into the machine once the machine already covers the
-remaining work. A one-craft window preserved cadence for a stocked machine but measured poorly
-against slow logistic delivery; tiered windows still left hidden residual ingredients in the
-machine at batch boundaries. The contents-aware exact remaining-need setpoint removes that
-residual in the measured two-worker runs while preserving cadence, so no further metering was
-added.
+The feeder is enabled only while `demand` is positive. Material already in the machine or in
+the feeder hand counts against the remaining batch, so the controller does not request a
+replacement for a held item and does not pull extra requester material into the machine once
+the machine already covers the remaining work. A one-craft window preserved cadence for a
+stocked machine but measured poorly against slow logistic delivery; tiered windows still left
+hidden residual ingredients in the machine at batch boundaries. The contents-aware exact
+remaining-need setpoint, extended to count the held feeder item, removes that residual in the
+measured runs while preserving cadence.
 
 The assembler device is configured with separate machine and feeder enables. The machine
 remains enabled through a finite quiet drain so no craft is left paused mid-cycle. Measured
 Factorio 2.1.28 behavior is that disabling a craft freezes progress and leaves the recipe in
-place; re-enabling finishes that old craft even after the recipe signal has changed, and
-switching a recipe with residual input inventory silently discards those ingredients. The
-worker therefore keeps the old recipe identity until the machine is quiescent (no remaining
-work, no working signal and a full quiet interval) and the contents-aware setpoint has kept
-residual ingredients at zero before rearming. A late finish is reported under the old identity
-and counted as an accepted overshoot, never retagged as the next recipe. The drain interval is
-a finite settling deadline (default eight state steps), not a wait for provider chests or
-network visibility.
+place, while re-enabling finishes that old craft even after the recipe signal has changed. A
+recipe change or clear does not destroy residual input inventory: Factorio moves the residual
+items out of the machine through its output path, and with the output inserter and provider
+intact they reach the provider chest. The assembler device test in
+`tests/in_game/test_worker_corrections.py` verifies this lossless evacuation.
+
+The worker therefore separates the machine recipe command (`recipe`) from the trusted reporting
+identity (`report_recipe`). The reporting identity remains the old recipe until the new per-craft
+vector has latched; the machine recipe may be cleared during cleanup. When a different recipe is
+offered while the machine still has contents or the feeder hand still holds an item, the worker
+enters cleanup:
+
+- the trusted recipe and per-craft vectors remain old, and `report_recipe` stays on the old
+  identity;
+- the machine remains enabled while any complete old-recipe set or in-progress old craft is
+  present. Such a craft may complete as a correctly attributed extra craft of the previous
+  assignment;
+- a partial old-recipe stack is **not** topped up. Once `working` is low and no complete old set
+  can start, and the feeder hand is empty, the worker clears the machine recipe (`recipe` is
+  empty). Factorio then moves the residual input material to the output path and provider. This
+  cleanup path issues no ingredient demand, so it cannot require another worker to produce a
+  missing ingredient;
+- the worker waits for the machine ingredients readback and the feeder hand to be empty for two
+  consecutive observations, then commands the new recipe, waits the settle interval and latches
+  the new per-craft vector. Until that latch it never enables normal demand for the new job.
+
+The feeder-hand observation is required because a circuit-disabled inserter can still drop an
+item it already picked up; cleanup waits for that hand to empty so an old ingredient cannot cross
+the recipe boundary. A complete old-recipe set may still finish as an extra old craft and is
+reported under the old identity. A partial old-recipe stack is evacuated instead, never retagged
+and never silently discarded. Finished output products stay in the output path while they drain;
+the worker does not latch the next recipe until the machine contents and hand are clean. The
+quiet drain interval is a finite settling deadline (default eight state steps, each one worker
+clock period), not a wait for provider chests or network visibility.
+
+### Cleanup progress and environmental assumptions
+
+During an active assignment the worker can wait indefinitely for the ingredients its requested
+recipe needs. That is ordinary ingredient starvation: the controller, logistic stock or other
+workers must eventually supply those ingredients. Cleanup after the assigned crafts complete is
+different: it issues no new ingredient demand. Its waits are local physical waits only:
+
+- an old craft already in progress may finish (the worker does not switch recipes mid-craft);
+- the feeder hand must be able to drop its held item into the old-recipe machine;
+- the recipe clear must be accepted and the game must move residual input to the output path;
+- the output path/provider must accept ejected residual material and finished products.
+
+If those local paths are permanently blocked, the worker preserves the material and stays busy
+rather than discarding it; that is output/hand capacity blocking, not a cleanup ingredient
+dependency. Under those local assumptions, any number of workers may be in cleanup at once:
+each worker evacuates its own residual and can rearm without another worker producing a missing
+old ingredient. A same-recipe reassignment does not enter cleanup; its residual material counts
+as content of the new job, so waiting for new ingredients there is ordinary active-job starvation.
+No external inventory edit is used by the cleanup mechanism.
+
+### Finding: cleanup ingredient dependency was a reachable liveness failure
+
+The earlier cleanup policy topped up a partial old-recipe stack with missing ingredients. With
+two transport-belt jobs finishing with one residual iron plate each, no gear in stock, and the
+next eligible jobs being the gear jobs that could produce that missing ingredient, both workers
+could be occupied in cleanup while no worker could accept a gear job. Raw iron was sufficient,
+so the production demand was feasible; the workers were blocked solely by cleanup's new
+ingredient demand. This was reachable, not merely a starvation of an active job. The current
+policy removes that demand: both workers clear their old recipes, return the iron plates to the
+provider, and then accept and complete the gear jobs. The two-worker adversarial regression in
+`tests/in_game/test_worker_corrections.py` constructs exactly that state, asserts that no gear
+exists before the next round, that neither cleanup window requests an ingredient, that both
+workers are concurrently in cleanup, and that the round completes with conserved material. The
+device-level regression in the same file proves that the recipe clear delivers residual input to
+the provider rather than discarding it.
 
 ## Module boundaries and limits
 
@@ -104,8 +171,8 @@ network visibility.
 and dispatcher are periodic Level-only modules. This separation is deliberate: the current
 physical Event lowerer supports Event state, periodic state and explicit crossings, but not
 mixing periodic state operations with Event-triggered state inside one module. Open-vector
-Level ports carry `recipe`, `completed` and the additive Event payloads between separately
-compiled modules; scalar ports use explicit lane mapping in the pool composer.
+Level ports carry `recipe`, `report_recipe`, `completed` and the additive Event payloads between
+separately compiled modules; scalar ports use explicit lane mapping in the pool composer.
 
 Supported scope: deterministic item-only recipes, normal quality, integral quantities,
 multiple ingredients, multi-unit yields and positive craft counts. Recipe craft counts and
@@ -117,12 +184,40 @@ active assignment and reuses only already-buffered material from that assignment
 Completion reporting and the scalar remaining-count adapter have different physical phases.
 After the final native finish, the requester demand and feeder enable can therefore remain
 asserted for a few ticks while the counted completion returns to the cell. This window is
-bounded by the reporting pipeline; it moved no material and created no extra crafts in the
-measured lean and surplus trials.
+bounded by the reporting pipeline. Because the feeder hand is counted with the machine contents,
+an item already picked up does not cause a replacement request; in the measured lean, surplus
+and four-worker runs that window produced no per-assignment overshoot. A complete old-recipe
+set that finishes during cleanup is reported under the old identity as an extra of the previous
+assignment; a partial old-recipe stack is evacuated to the provider instead of being completed.
+The separate `report_recipe` output keeps the reporting identity on the old recipe throughout
+recipe clearing and settling, so evacuation cannot retag a completion.
+
+Measured Factorio 2.1.28 completion path offsets from the native finish tick to the public
+completion Event, the per-worker cumulative `completed_i`, and the shared `finished_total` are
+ticks, not state steps:
+
+| Workers | Event | Local | Shared |
+| ---: | ---: | ---: | ---: |
+| 1 | 6 | 8 | 8 |
+| 2 | 8 | 8 | 10 |
+| 4 | 10 | 8 | 12 |
+
+The production audit in `benchmarks/autonomous_mall/production.py` uses exactly these offsets
+to check every native craft against all three completion streams. The worker cell's physical
+state period is thirteen ticks after the cleanup-state changes; the phase-sensitive worker
+regressions sweep every phase of that period. Measured cell, device and pool costs, separated
+into functional logic, timing alignment, signal adaptation, dispatch, completion reporting and
+routing overhead, are in [the worker benchmark](../benchmarks/README.md#autonomous-workers).
 
 ## Status and evidence
 
-L owns the physical execution and its acceptance tests. M compiles the controller and its
-product-yield ROM; N optimizes footprint, routing, transport and throughput. The pool
-generator, port map and physical cost report are in `benchmarks/autonomous_mall/`; the
-production acceptance is in `tests/in_game/test_autonomous_workers.py`.
+L owns the physical execution and its acceptance tests: one-, two- and four-worker pools, the
+lossless clear-recipe cleanup and recipe-latch rules, held feeder-hand readback, independent
+completion auditing, blocked-output and adversarial all-worker cleanup-liveness recovery,
+late-delivery/trash handling, cadence controls, the guarded slot-reuse sender and real
+controller/worker-feedback replay through the compiled dispatcher. M compiles the controller and
+its product-yield ROM; N optimizes footprint, routing, transport and throughput. The pool
+generator, port map and categorized physical cost report are in `benchmarks/autonomous_mall/`;
+the production acceptance is in `tests/in_game/test_autonomous_workers.py`, with pool,
+correction, cadence and device coverage in the rest of `tests/in_game/` and
+`tests/benchmarks/autonomous_mall/`.

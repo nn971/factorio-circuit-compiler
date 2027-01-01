@@ -221,10 +221,24 @@ The default v3 device is unchanged. Opt-in construction options support producti
   plus the machine's actual contents (input, in-craft, output and trash inventories), which
   lets the worker latch per-craft ingredients and subtract real machine contents from its
   remaining-need setpoint.
+- `read_feeder_hand=True` requires `separate_feed_enable=True` and selects the
+  `assembler-v5-feeder-hand` protocol. It adds a RED `feeder_contents` output Level vector:
+  the requester-to-assembler inserter's live held stack, read in HOLD mode. A circuit-disabled
+  inserter can still drop an item it already holds, so the worker counts the hand with the
+  machine contents and waits for it to empty before treating the machine as clean for a recipe
+  switch. The default v3 and split-feed v4 protocols are unchanged.
 - `provider_prototype` may select `active-provider-chest` (default),
   `passive-provider-chest` or `storage-chest`. The production worker pool uses a passive
   provider so products remain available for requests without the active provider's automatic
   relocation into storage.
+
+Measured Factorio 2.1.28 behavior: a recipe change or recipe clear moves residual input out of
+the machine through its output path; with the output inserter and provider intact the material
+reaches the provider rather than being destroyed. Once the recipe is cleared, the assembler's
+ingredient readback is content-only. The worker uses this behavior to evacuate a partial
+old-recipe stack without requesting missing ingredients. The regression in
+`tests/in_game/test_worker_corrections.py` verifies the provider delivery, empty readback and
+absence of ground items.
 
 Generate the standalone in-game probes with:
 

@@ -249,11 +249,14 @@ plates and 113 copper plates over 268 single-craft jobs, leaving one cable.
 The worker pool is a tileable physical composition: one periodic worker cell per assembler, a
 shared dispatcher, completion reporters, an additive completion bus and the logistic
 infrastructure (roboports, storage, passive provider, requester and power). Each cell owns its
-recipe identity, exact remaining-work metering and local stop/rearm interlock. The controller and
-its stock policy remain Python; the physical pool exposes `request`, `offer`, `valid`, `accepted`,
-`available`, `finished`, `finished_valid`, `finished_total`, `stock` and `robots`, plus per-cell
-diagnostic ports (`owner`, `completed_i`, `ready_i`, `accepted_i`, `demand_i`, `recipe_i`,
-`enable_i`, `feeder_enable_i`, `working_i`, `remaining_work_i`).
+recipe identity, exact remaining-work metering, clean recipe-latch and local stop/rearm interlock.
+The controller and its stock policy remain Python; the physical pool exposes `request`, `offer`,
+`valid`, `accepted`, `available`, `finished`, `finished_valid`, `finished_total`, `stock` and
+`robots`, plus per-cell diagnostic ports (`owner`, `completed_i`, `ready_i`, `accepted_i`,
+`demand_i`, `recipe_i`, `enable_i`, `feeder_enable_i`, `working_i`, `remaining_work_i`).
+Every substation has an energy source inside its measured nine-tile supply square; one source
+can feed several substations, and half-tile source and substation sites keep the dense
+four-worker layout feasible without inter-substation power wires.
 
 Generate a pool and its public port map:
 
@@ -272,21 +275,48 @@ Measured on Factorio 2.1.28 with the committed layout:
 
 | Pool | Workers | Entities | Wires | Relays | Compose adapters | Footprint (tiles) | Area (tiles²) | Build (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| `build_worker_pool` | 1 | 500 | 567 | 163 | 11 | 97.4 × 76.8 | 7,480.32 | 7.471 |
-| `build_worker_pool` | 2 | 1,031 | 1,175 | 392 | 21 | 131.8 × 77.8 | 10,254.04 | 13.286 |
-| `build_worker_pool` | 4 | 2,071 | 2,394 | 846 | 43 | 134.8 × 120.8 | 16,283.84 | 49.721 |
+| `build_worker_pool` | 1 | 742 | 867 | 254 | 10 | 93.4 × 88.8 | 8,293.92 | 26.758 |
+| `build_worker_pool` | 2 | 1,510 | 1,772 | 571 | 19 | 151.9 × 89.8 | 13,640.62 | 37.114 |
+| `build_worker_pool` | 4 | 3,082 | 3,614 | 1,230 | 39 | 156.9 × 141.8 | 22,248.42 | 91.060 |
 
-Per cell: 230 entities, 323 wires, 47 relays, 169 implementation combinators, period 8 and
-4.752 s compile. Output phases (state steps): accepted 4, demand 8, enable 6, feeder_enable 9,
-ready 7, recipe 4, remaining_work 4. Device per cell: 11 arithmetic and 11 constant combinators,
-one assembling machine, two bulk inserters, one requester and one passive provider chest. Shared
-components, measured separately per worker count (entities / wires / implementation combinators):
+Per cell: 439 entities, 594 wires, 110 relays, 313 implementation combinators (238 functional,
+75 phase-alignment), 16 port-marker entities, period 13 and 21.378 s compile. Output phases
+(ticks): accepted 4, demand 8, enable 5, feeder_enable 9, ready 6, recipe 15, remaining_work 5,
+report_recipe 0. Device per cell: 11 arithmetic conditioning combinators, 12 constant/port-marker
+combinators, one assembling machine, two bulk inserters, one requester and one passive provider
+chest (28 entities, 25 wires). Shared components, measured separately per worker count
+(entities / wires / implementation combinators):
 
 | Workers | Dispatcher | Reporters | Bus |
 | ---: | --- | --- | --- |
 | 1 | 50 / 53 / 32 | 9 / 8 / 4 | 16 / 20 / 10 |
 | 2 | 66 / 72 / 47 | 18 / 16 / 8 | 35 / 44 / 25 |
 | 4 | 121 / 132 / 92 | 40 / 36 / 16 | 64 / 81 / 48 |
+
+The corrected cost baseline separates the measured categories below. Worker logic and the
+shared modules are implementation combinators; timing alignment counts combinational phase
+alignment nodes; signal adaptation counts compose adapters, module/device port markers and
+device conditioning combinators; routing counts circuit relays and wires, split into module
+and inter-module wiring. These are measured on the produced layouts; the pool totals also
+include opaque device hardware, power/logistics infrastructure and other pool-added entities.
+
+| Cost category | 1 worker | 2 workers | 4 workers |
+| --- | ---: | ---: | ---: |
+| Worker functional logic (combinators) | 238 | 476 | 952 |
+| Dispatch functional logic (combinators) | 19 | 24 | 35 |
+| Completion reporting functional logic (combinators) | 10 | 21 | 37 |
+| Timing alignment (combinators) | 92 | 185 | 384 |
+| Signal adaptation: compose / port markers / device conditioning | 10 / 51 / 11 | 19 / 90 / 22 | 39 / 168 / 44 |
+| Routing: module relays + inter-module relays | 117 + 137 | 226 + 345 | 454 + 776 |
+| Routing: module wires + inter-module wires | 701 + 166 | 1,371 + 401 | 2,726 + 888 |
+| Assembler device hardware + stock reader | 5 + 1 | 10 + 1 | 20 + 1 |
+| Pool infrastructure hardware | 51 | 92 | 175 |
+
+Entity, wire, relay and combinator counts are deterministic for the committed layout; the
+build and compile seconds above are sample wall times.
+
+These are the corrected Milestone L baseline costs; no footprint, routing, transport or
+throughput optimization has been applied for Milestone N.
 
 The real-engine production acceptance is:
 
@@ -301,12 +331,31 @@ measured run executes exactly the reference crafts (`copper-cable` 113, `iron-ge
 fast splitters and one cable in public stock, leaves no machine, requester, provider or inserter
 inventory unaccounted for, and produces no per-assignment overshoot. The test repeats the run in
 an independent fresh world, compares the public trace prefix and final result, and runs a surplus
-stock trial that stops at target.
+stock trial that stops at target. The offline audit anchors every native finish in the machine
+probe, attributes it to the accepted job, checks unique receipts, early release and unassigned
+completions, and compares each finish with the public Event, the per-worker cumulative total and
+the shared total at the measured completion-path offsets (one worker 6/8/8, two 8/8/10, four
+10/8/12 ticks). Cleanup does not request missing old ingredients: once no complete old craft can
+start and the feeder hand is empty, the worker clears the machine recipe and Factorio moves the
+partial residual to the provider, after which the new recipe is latched. The feeder hand is
+counted in the remaining-need setpoint. The same acceptance file re-executes the real
+production controller and worker-feedback observations through a direct compiled dispatcher
+fixture and compares every defined output with a fresh simulator tick by tick.
 
 Worker capacity is measured separately by
 `tests/in_game/test_worker_pool.py` (single worker batches 1, 2 and 10, recipe switch and rearm;
-two workers overlap and reuse an idle slot) and
+two workers overlap and reuse an idle slot while the first is stalled; four workers capture four
+jobs before the first finishes, and the last accepted short job completes before the first long
+job) and
 `tests/in_game/test_worker_cadence.py` (a continuously supplied machine versus worker control,
-comparing interior completion intervals and zero-progress gaps). The exact per-craft ingredient
-latch, machine-contents subtraction and `each + 0` remaining-count sum are documented in
+comparing interior completion intervals and zero-progress gaps; its gear control explains the
+48-tick cadence, and a bulk-inserter-fed copper-cable control has no interior zero-progress gap).
+`tests/in_game/test_worker_corrections.py` adds blocked-output and partial-stack recipe switches,
+same-recipe blocked output, lossless evacuation of a partial old-recipe stack, the device-level
+recipe-clear/provider-delivery test, a late requester delivery after request clearing, and the
+v5 feeder-hand probe. Its two-worker adversarial liveness run leaves a partial multi-ingredient
+stack with no gear available and then offers feasible gear jobs; both workers clear their
+residual without any cleanup ingredient demand and complete the gear round. The exact per-craft
+ingredient latch, machine-contents and feeder-hand subtraction, clear-recipe cleanup, progress
+assumptions and `each + 0` remaining-count sum are documented in
 [the worker contract](../docs/worker-contract.md).
