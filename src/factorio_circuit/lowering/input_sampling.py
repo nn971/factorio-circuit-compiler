@@ -38,9 +38,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 from factorio_circuit.lowering.alap import AlapVectorLowerer
@@ -227,6 +229,13 @@ class SamplingPolicyLowerer(AlapVectorLowerer):
                 source_window = self._vector_observation_window(vector)
                 if source_window is not None and source_window.contains(result.phase):
                     window = source_window.from_phase(result.phase)
+        elif isinstance(semantic, VectorTotal):
+            target = result.phase - FACTORIO_LATENCY.operation_latency("vector_total", "+")
+            vector = self.vector_memo.get(id(semantic.vector))
+            if isinstance(vector, RealizedVector):
+                source_window = self._vector_observation_window(vector)
+                if source_window is not None:
+                    window = self._derived_window(result.phase, target, (source_window,))
         elif isinstance(semantic, BinaryOp):
             target = result.phase - FACTORIO_LATENCY.operation_latency("scalar_binary", semantic.op)
             window = self._scalar_children_observation_window(
@@ -302,6 +311,14 @@ class SamplingPolicyLowerer(AlapVectorLowerer):
             )
         elif isinstance(semantic, VectorScalarOp):
             target = result.phase - FACTORIO_LATENCY.operation_latency("vector_scalar", semantic.op)
+            window = self._vector_children_observation_window(
+                result,
+                (semantic.vector,),
+                (semantic.scalar,),
+                target_phase=target,
+            )
+        elif isinstance(semantic, VectorScalarFilter):
+            target = result.phase - FACTORIO_LATENCY.operation_latency("vector_filter", semantic.op)
             window = self._vector_children_observation_window(
                 result,
                 (semantic.vector,),

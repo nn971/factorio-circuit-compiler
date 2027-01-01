@@ -38,9 +38,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     contains_event_semantics,
     is_vector_value,
@@ -158,6 +160,8 @@ class _Normalizer:
                 return set()
             if isinstance(item, VectorSignal):
                 return visit(item.vector)
+            if isinstance(item, VectorTotal):
+                return visit(item.vector)
             if isinstance(item, (BinaryOp, Compare)):
                 return visit(item.left) | visit(item.right)
             if isinstance(item, Select):
@@ -165,6 +169,8 @@ class _Normalizer:
             if isinstance(item, VectorBinaryOp):
                 return visit(item.left) | visit(item.right)
             if isinstance(item, VectorScalarOp):
+                return visit(item.vector) | visit(item.scalar)
+            if isinstance(item, VectorScalarFilter):
                 return visit(item.vector) | visit(item.scalar)
             if isinstance(item, (VectorFilter, VectorSelect)):
                 return visit(item.vector)
@@ -326,6 +332,16 @@ class _Normalizer:
                     value.name,
                     self._make_flow(value, PayloadShape.SCALAR, expected, self._offset(vector)),
                 )
+        elif isinstance(value, VectorTotal):
+            vector = self.vector(value.vector, expected)
+            if existing is not None and vector is value.vector:
+                result = value
+            else:
+                result = VectorTotal(
+                    vector,
+                    value.name,
+                    self._make_flow(value, PayloadShape.SCALAR, expected, self._offset(vector)),
+                )
         else:  # pragma: no cover - guarded by ScalarValue
             raise TypeError(value)
         self._scalar_cache[key] = result
@@ -455,6 +471,20 @@ class _Normalizer:
                         value, PayloadShape.VECTOR, expected, self._offset(vector, scalar)
                     ),
                 )
+        elif isinstance(value, VectorScalarFilter):
+            vector = self.vector(value.vector, expected)
+            scalar = self.scalar(value.scalar, expected)
+            if existing is not None and vector is value.vector and scalar is value.scalar:
+                result = value
+            else:
+                result = VectorScalarFilter(
+                    value.op,
+                    vector,
+                    scalar,
+                    self._make_flow(
+                        value, PayloadShape.VECTOR, expected, self._offset(vector, scalar)
+                    ),
+                )
         elif isinstance(value, VectorSelect):
             vector = self.vector(value.vector, expected)
             if existing is not None and vector is value.vector:
@@ -491,6 +521,8 @@ class _Normalizer:
             return self._clock_for_register(value.register)
         if isinstance(value, VectorSignal):
             return self._root_clock(value.vector)
+        if isinstance(value, VectorTotal):
+            return self._root_clock(value.vector)
         if isinstance(value, (BinaryOp, Compare)):
             clocks = [self._root_clock(value.left), self._root_clock(value.right)]
             return next(
@@ -511,6 +543,11 @@ class _Normalizer:
                 (clock for clock in clocks if clock != self.default_clock), self.default_clock
             )
         if isinstance(value, VectorScalarOp):
+            clocks = [self._root_clock(value.vector), self._root_clock(value.scalar)]
+            return next(
+                (clock for clock in clocks if clock != self.default_clock), self.default_clock
+            )
+        if isinstance(value, VectorScalarFilter):
             clocks = [self._root_clock(value.vector), self._root_clock(value.scalar)]
             return next(
                 (clock for clock in clocks if clock != self.default_clock), self.default_clock

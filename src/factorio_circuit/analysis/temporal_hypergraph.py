@@ -35,9 +35,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     is_vector_value,
     reject_event_module,
     validate_canonical_module,
@@ -493,6 +495,11 @@ class _TemporalHypergraphBuilder:
         self.arcs.append(TemporalArc(producer, consumer, latency, shape))
 
     def _visit(self, value: object) -> int:
+        if isinstance(value, (VectorTotal, VectorScalarFilter)):
+            raise TemporalPlacementError(
+                f"temporal hypergraph planning does not support {type(value).__name__}; "
+                "use the canonical Level vector lowering route"
+            )
         if isinstance(value, VectorSignal):
             return self._visit(value.vector)
 

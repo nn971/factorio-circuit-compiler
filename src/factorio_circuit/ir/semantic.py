@@ -420,8 +420,10 @@ class SampleOn:
                     Compare,
                     Select,
                     VectorSignal,
+                    VectorTotal,
                     VectorBinaryOp,
                     VectorScalarOp,
+                    VectorScalarFilter,
                     VectorFilter,
                     VectorSelect,
                     VectorRegisterRead,
@@ -518,6 +520,18 @@ class VectorSignal:
 
 
 @dataclass(frozen=True, slots=True)
+class VectorTotal:
+    """Sum every lane of a whole-vector stream into one scalar signal."""
+
+    vector: VectorValue
+    name: str | None = None
+    flow: Flow | None = None
+
+    def __post_init__(self) -> None:
+        ensure_expression_flow(self, PayloadShape.SCALAR)
+
+
+@dataclass(frozen=True, slots=True)
 class VectorBinaryOp:
     """Canonical public whole-vector lane-wise binary operation."""
 
@@ -533,6 +547,19 @@ class VectorBinaryOp:
 @dataclass(frozen=True, slots=True)
 class VectorScalarOp:
     """Canonical public whole-vector operation with a scalar operand."""
+
+    op: str
+    vector: VectorValue
+    scalar: ScalarValue
+    flow: Flow | None = None
+
+    def __post_init__(self) -> None:
+        ensure_expression_flow(self, PayloadShape.VECTOR)
+
+
+@dataclass(frozen=True, slots=True)
+class VectorScalarFilter:
+    """Filter vector lanes by comparing each lane against a runtime scalar."""
 
     op: str
     vector: VectorValue
@@ -589,7 +616,9 @@ class FlowVectorRegisterRead(VectorRegisterRead):
     flow: Flow | None = field(default=None, kw_only=True)
 
 
-LegacyScalarValue = Input | InputSample | Constant | BinaryOp | Compare | Select | VectorSignal
+LegacyScalarValue = (
+    Input | InputSample | Constant | BinaryOp | Compare | Select | VectorSignal | VectorTotal
+)
 LegacyVectorValue = (
     VectorInput
     | VectorInputSample
@@ -597,6 +626,7 @@ LegacyVectorValue = (
     | VectorRegisterRead
     | VectorBinaryOp
     | VectorScalarOp
+    | VectorScalarFilter
     | VectorFilter
     | VectorSelect
 )
@@ -614,6 +644,7 @@ CanonicalScalarValue = (
     | Compare
     | Select
     | VectorSignal
+    | VectorTotal
     | SampleOn
 )
 CanonicalVectorValue = (
@@ -623,6 +654,7 @@ CanonicalVectorValue = (
     | FlowVectorRegisterRead
     | VectorBinaryOp
     | VectorScalarOp
+    | VectorScalarFilter
     | VectorFilter
     | VectorSelect
     | EventVectorFlow
@@ -643,6 +675,7 @@ def is_vector_value(value: object) -> bool:
             VectorRegisterRead,
             VectorBinaryOp,
             VectorScalarOp,
+            VectorScalarFilter,
             VectorFilter,
             VectorSelect,
             FlowVectorInput,
@@ -734,12 +767,27 @@ def _flow_facts(value: object, expected: PayloadShape) -> FlowFacts:
             (_flow_facts(value.vector, PayloadShape.VECTOR),),
             value.flow,
         )
+    if isinstance(value, VectorTotal):
+        return _merge_flow_facts(
+            expected,
+            (_flow_facts(value.vector, PayloadShape.VECTOR),),
+            value.flow,
+        )
     if isinstance(value, VectorBinaryOp):
         return _merge_flow_facts(
             expected,
             (
                 _flow_facts(value.left, PayloadShape.VECTOR),
                 _flow_facts(value.right, PayloadShape.VECTOR),
+            ),
+            value.flow,
+        )
+    if isinstance(value, VectorScalarFilter):
+        return _merge_flow_facts(
+            expected,
+            (
+                _flow_facts(value.vector, PayloadShape.VECTOR),
+                _flow_facts(value.scalar, PayloadShape.SCALAR),
             ),
             value.flow,
         )
@@ -802,7 +850,16 @@ def ensure_expression_flow(value: object, expected: PayloadShape | None = None) 
 def is_vector_expression(value: object) -> bool:
     """Return whether ``value`` is a derived vector expression requiring vector lowering."""
 
-    return isinstance(value, (VectorBinaryOp, VectorScalarOp, VectorFilter, VectorSelect))
+    return isinstance(
+        value,
+        (
+            VectorBinaryOp,
+            VectorScalarOp,
+            VectorScalarFilter,
+            VectorFilter,
+            VectorSelect,
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,9 +927,15 @@ def _contains_event_value(value: object, seen: set[int] | None = None) -> bool:
         )
     if isinstance(value, VectorSignal):
         return _contains_event_value(value.vector, seen)
+    if isinstance(value, VectorTotal):
+        return _contains_event_value(value.vector, seen)
     if isinstance(value, VectorBinaryOp):
         return _contains_event_value(value.left, seen) or _contains_event_value(value.right, seen)
     if isinstance(value, VectorScalarOp):
+        return _contains_event_value(value.vector, seen) or _contains_event_value(
+            value.scalar, seen
+        )
+    if isinstance(value, VectorScalarFilter):
         return _contains_event_value(value.vector, seen) or _contains_event_value(
             value.scalar, seen
         )
@@ -974,7 +1037,7 @@ def _validate_canonical_scalar(
         flow = _canonical_flow(value, PayloadShape.SCALAR)
         for child in (value.condition, value.when_true, value.when_false):
             _validate_canonical_scalar(child, register_clocks, flow.clock)
-    elif isinstance(value, VectorSignal):
+    elif isinstance(value, (VectorSignal, VectorTotal)):
         flow = _canonical_flow(value, PayloadShape.SCALAR)
         _validate_canonical_vector(value.vector, register_clocks, flow.clock)
     else:
@@ -1015,7 +1078,7 @@ def _validate_canonical_vector(
         flow = _canonical_flow(value, PayloadShape.VECTOR)
         _validate_canonical_vector(value.left, register_clocks, flow.clock)
         _validate_canonical_vector(value.right, register_clocks, flow.clock)
-    elif isinstance(value, VectorScalarOp):
+    elif isinstance(value, (VectorScalarOp, VectorScalarFilter)):
         flow = _canonical_flow(value, PayloadShape.VECTOR)
         _validate_canonical_vector(value.vector, register_clocks, flow.clock)
         _validate_canonical_scalar(value.scalar, register_clocks, flow.clock)
@@ -1049,6 +1112,7 @@ def validate_canonical_module(module: CircuitModule) -> None:
                 VectorRegisterRead,
                 VectorBinaryOp,
                 VectorScalarOp,
+                VectorScalarFilter,
                 VectorFilter,
                 VectorSelect,
             ),
@@ -1105,7 +1169,7 @@ def reject_event_module(module: CircuitModule) -> None:
 
 
 def dependencies(value: ScalarValue) -> tuple[ScalarValue, ...]:
-    if isinstance(value, (Input, InputSample, Constant, VectorSignal)):
+    if isinstance(value, (Input, InputSample, Constant, VectorSignal, VectorTotal)):
         return ()
     if isinstance(value, (BinaryOp, Compare)):
         return (value.left, value.right)
@@ -1132,7 +1196,17 @@ def reachable_operations(module: CircuitModule) -> tuple[DerivedValue, ...]:
 
     for output in module.output.values:
         if isinstance(
-            output, (Input, InputSample, Constant, BinaryOp, Compare, Select, VectorSignal)
+            output,
+            (
+                Input,
+                InputSample,
+                Constant,
+                BinaryOp,
+                Compare,
+                Select,
+                VectorSignal,
+                VectorTotal,
+            ),
         ):
             visit(output)
     from factorio_circuit.ir.state import AccumulatorAdd, AccumulatorClear, FreezeSet

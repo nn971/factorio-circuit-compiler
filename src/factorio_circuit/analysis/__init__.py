@@ -140,6 +140,9 @@ def _distinct_state_reads(value: object) -> tuple[VectorRegisterRead, ...]:
         if isinstance(item, _causality_impl.VectorSignal):
             visit(item.vector)
             return
+        if isinstance(item, _causality_impl.VectorTotal):
+            visit(item.vector)
+            return
         if isinstance(item, (_causality_impl.BinaryOp, _causality_impl.Compare)):
             visit(item.left)
             visit(item.right)
@@ -154,6 +157,10 @@ def _distinct_state_reads(value: object) -> tuple[VectorRegisterRead, ...]:
             visit(item.right)
             return
         if isinstance(item, _causality_impl.VectorScalarOp):
+            visit(item.vector)
+            visit(item.scalar)
+            return
+        if isinstance(item, _causality_impl.VectorScalarFilter):
             visit(item.vector)
             visit(item.scalar)
             return

@@ -50,6 +50,7 @@ class TargetLatencyModel:
             "select_condition",
             "vector_binary",
             "vector_scalar",
+            "vector_total",
             "vector_filter",
             "vector_select",
         }:

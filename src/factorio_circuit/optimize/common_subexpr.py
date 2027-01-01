@@ -19,9 +19,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     reachable_operations,
 )
 from factorio_circuit.ir.state import (
@@ -53,7 +55,7 @@ def eliminate_common_subexpressions(module: CircuitModule) -> CircuitModule:
         cached = memo.get(id(value))
         if cached is not None:
             return cached
-        if isinstance(value, (Input, InputSample, Constant, VectorSignal)):
+        if isinstance(value, (Input, InputSample, Constant, VectorSignal, VectorTotal)):
             result: ScalarValue = value
         elif isinstance(value, BinaryOp):
             left = rewrite(value.left)
@@ -93,6 +95,7 @@ def eliminate_common_subexpressions(module: CircuitModule) -> CircuitModule:
                 VectorRegisterRead,
                 VectorBinaryOp,
                 VectorScalarOp,
+                VectorScalarFilter,
                 VectorFilter,
                 VectorSelect,
                 EventVectorFlow,

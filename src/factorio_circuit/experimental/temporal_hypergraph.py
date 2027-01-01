@@ -33,9 +33,11 @@ from factorio_circuit.ir.semantic import (
     VectorBinaryOp,
     VectorConstant,
     VectorFilter,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     is_vector_value,
 )
 from factorio_circuit.ir.state import state_transitions
@@ -244,6 +246,11 @@ class _SemanticHypergraphBuilder:
             inputs = (value.vector,)
             latencies = (FACTORIO_LATENCY.operation_latency("vector_filter", value.op),)
             label = f"vector-filter:{value.op}"
+        elif isinstance(value, (VectorTotal, VectorScalarFilter)):
+            raise ValueError(
+                f"experimental Level hypergraph does not support {type(value).__name__}; "
+                "use the canonical Level vector lowering route"
+            )
         elif isinstance(value, SampleOn):
             raise ValueError("experimental Level hypergraph does not support SampleOn")
         else:

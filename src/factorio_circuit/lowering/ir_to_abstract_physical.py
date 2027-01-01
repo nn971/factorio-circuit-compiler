@@ -50,6 +50,7 @@ from factorio_circuit.ir.semantic import (
     VectorInput,
     VectorInputSample,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     dependencies,
     reject_event_module,
@@ -190,7 +191,16 @@ class AbstractPhysicalLowerer:
                 f"unsupported register(s): {names}"
             )
 
-        scalar_types = (Input, InputSample, Constant, BinaryOp, Compare, Select, VectorSignal)
+        scalar_types = (
+            Input,
+            InputSample,
+            Constant,
+            BinaryOp,
+            Compare,
+            Select,
+            VectorSignal,
+            VectorTotal,
+        )
         vector_types = (VectorInput, VectorInputSample, VectorConstant, VectorRegisterRead)
         if any(
             not isinstance(value, (*scalar_types, *vector_types))
@@ -585,6 +595,10 @@ class AbstractPhysicalLowerer:
                 vector.phase,
                 clean_single_lane=False,
             )
+        elif isinstance(value, VectorTotal):
+            from factorio_circuit.lowering.vector_total import realize_vector_total
+
+            result = realize_vector_total(self, value)
         else:  # pragma: no cover
             raise TypeError(value)
         self.memo[id(value)] = result

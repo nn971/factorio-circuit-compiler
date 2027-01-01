@@ -26,6 +26,7 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
 )
@@ -40,6 +41,7 @@ _VECTOR_OUTPUTS = (
     VectorRegisterRead,
     VectorBinaryOp,
     VectorScalarOp,
+    VectorScalarFilter,
     VectorFilter,
     VectorSelect,
 )

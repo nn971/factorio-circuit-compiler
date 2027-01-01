@@ -41,9 +41,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     infer_expression_flow,
     is_vector_value,
@@ -355,6 +357,12 @@ class SignalsExpr:
         anything = VectorSignal(self._value, SignalId("virtual", "signal-anything"))
         return self._circuit._derived(Compare("!=", anything, Constant(0)))
 
+    def total(self) -> Expr:
+        """Return the sum of every numeric lane as one scalar expression."""
+
+        value = self._circuit._annotate_event_flow(VectorTotal(self._value))
+        return Expr(self._circuit, cast(ScalarValue, value))
+
     def gate(self, condition: ScalarLike) -> SignalsExpr:
         scalar = self._circuit._coerce_scalar(condition)
         active = scalar
@@ -550,7 +558,7 @@ class VectorEvent:
         return getattr(self._as_signals(), name)(*normalized)
 
     def __getattr__(self, name: str) -> object:
-        if name in {"signal", "positive", "max", "any", "gate"}:
+        if name in {"signal", "positive", "max", "any", "gate", "total"}:
             return getattr(self._as_signals(), name)
         raise AttributeError(name)
 
@@ -895,11 +903,17 @@ class Circuit:
             )
         if isinstance(value, VectorSignal):
             return self._contains_event_value(value.vector, seen)
+        if isinstance(value, VectorTotal):
+            return self._contains_event_value(value.vector, seen)
         if isinstance(value, VectorBinaryOp):
             return self._contains_event_value(value.left, seen) or self._contains_event_value(
                 value.right, seen
             )
         if isinstance(value, VectorScalarOp):
+            return self._contains_event_value(value.vector, seen) or self._contains_event_value(
+                value.scalar, seen
+            )
+        if isinstance(value, VectorScalarFilter):
             return self._contains_event_value(value.vector, seen) or self._contains_event_value(
                 value.scalar, seen
             )
@@ -970,11 +984,18 @@ class Circuit:
         if isinstance(value, VectorSignal):
             self._validate_sample_on_source(value.vector, seen)
             return
+        if isinstance(value, VectorTotal):
+            self._validate_sample_on_source(value.vector, seen)
+            return
         if isinstance(value, VectorBinaryOp):
             self._validate_sample_on_source(value.left, seen)
             self._validate_sample_on_source(value.right, seen)
             return
         if isinstance(value, VectorScalarOp):
+            self._validate_sample_on_source(value.vector, seen)
+            self._validate_sample_on_source(value.scalar, seen)
+            return
+        if isinstance(value, VectorScalarFilter):
             self._validate_sample_on_source(value.vector, seen)
             self._validate_sample_on_source(value.scalar, seen)
             return
@@ -1232,6 +1253,9 @@ class Circuit:
         if isinstance(value, VectorSignal):
             self._validate_capture_vector(value.vector)
             return
+        if isinstance(value, VectorTotal):
+            self._validate_capture_vector(value.vector)
+            return
         if isinstance(value, (BinaryOp, Compare)):
             self._validate_capture_scalar(value.left)
             self._validate_capture_scalar(value.right)
@@ -1265,6 +1289,10 @@ class Circuit:
             self._validate_capture_vector(value.right)
             return
         if isinstance(value, VectorScalarOp):
+            self._validate_capture_vector(value.vector)
+            self._validate_capture_scalar(value.scalar)
+            return
+        if isinstance(value, VectorScalarFilter):
             self._validate_capture_vector(value.vector)
             self._validate_capture_scalar(value.scalar)
             return

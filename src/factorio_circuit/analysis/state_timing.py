@@ -32,9 +32,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     has_event_usage,
     reject_event_module,
@@ -579,6 +581,11 @@ def _scalar_requirements(value: ScalarValue) -> tuple[_Requirement, ...]:
         return (_Requirement(None, 0, 0),)
     if isinstance(value, VectorSignal):
         return _vector_requirements(value.vector)
+    if isinstance(value, VectorTotal):
+        return _delay_requirements(
+            _vector_requirements(value.vector),
+            FACTORIO_LATENCY.operation_latency("vector_total", "+"),
+        )
     if isinstance(value, (BinaryOp, Compare)):
         return _delay_requirements(
             (*_scalar_requirements(value.left), *_scalar_requirements(value.right)),
@@ -636,6 +643,11 @@ def _vector_requirements(value: object) -> tuple[_Requirement, ...]:
         return _delay_requirements(
             (*_vector_requirements(value.vector), *_scalar_requirements(value.scalar)),
             FACTORIO_LATENCY.operation_latency("vector_scalar", value.op),
+        )
+    if isinstance(value, VectorScalarFilter):
+        return _delay_requirements(
+            (*_vector_requirements(value.vector), *_scalar_requirements(value.scalar)),
+            FACTORIO_LATENCY.operation_latency("vector_filter", value.op),
         )
     if isinstance(value, (VectorFilter, VectorSelect)):
         return _delay_requirements(
@@ -922,6 +934,8 @@ def _registers_in_value(value: object) -> set[StateRegister]:
             return set()
         if isinstance(item, VectorSignal):
             return visit(item.vector)
+        if isinstance(item, VectorTotal):
+            return visit(item.vector)
         if isinstance(item, (BinaryOp, Compare)):
             return visit(item.left) | visit(item.right)
         if isinstance(item, Select):
@@ -929,6 +943,8 @@ def _registers_in_value(value: object) -> set[StateRegister]:
         if isinstance(item, VectorBinaryOp):
             return visit(item.left) | visit(item.right)
         if isinstance(item, VectorScalarOp):
+            return visit(item.vector) | visit(item.scalar)
+        if isinstance(item, VectorScalarFilter):
             return visit(item.vector) | visit(item.scalar)
         if isinstance(item, (VectorFilter, VectorSelect)):
             return visit(item.vector)

@@ -48,9 +48,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     is_vector_value,
 )
@@ -397,6 +399,11 @@ def _validate_sample_on_value(
             value.vector, declared_scalars, declared_vectors, declared_registers, seen
         )
         return
+    if isinstance(value, VectorTotal):
+        _validate_sample_on_value(
+            value.vector, declared_scalars, declared_vectors, declared_registers, seen
+        )
+        return
     if isinstance(value, (BinaryOp, Compare)):
         _validate_sample_on_value(
             value.left, declared_scalars, declared_vectors, declared_registers, seen
@@ -420,6 +427,14 @@ def _validate_sample_on_value(
         )
         return
     if isinstance(value, VectorScalarOp):
+        _validate_sample_on_value(
+            value.vector, declared_scalars, declared_vectors, declared_registers, seen
+        )
+        _validate_sample_on_value(
+            value.scalar, declared_scalars, declared_vectors, declared_registers, seen
+        )
+        return
+    if isinstance(value, VectorScalarFilter):
         _validate_sample_on_value(
             value.vector, declared_scalars, declared_vectors, declared_registers, seen
         )
@@ -744,6 +759,9 @@ def _validate_event_transition_value(
         if isinstance(item, VectorSignal):
             visit(item.vector, PayloadShape.VECTOR)
             return
+        if isinstance(item, VectorTotal):
+            visit(item.vector, PayloadShape.VECTOR)
+            return
         if isinstance(item, (BinaryOp, Compare)):
             visit(item.left, PayloadShape.SCALAR)
             visit(item.right, PayloadShape.SCALAR)
@@ -758,6 +776,10 @@ def _validate_event_transition_value(
             visit(item.right, PayloadShape.VECTOR)
             return
         if isinstance(item, VectorScalarOp):
+            visit(item.vector, PayloadShape.VECTOR)
+            visit(item.scalar, PayloadShape.SCALAR)
+            return
+        if isinstance(item, VectorScalarFilter):
             visit(item.vector, PayloadShape.VECTOR)
             visit(item.scalar, PayloadShape.SCALAR)
             return

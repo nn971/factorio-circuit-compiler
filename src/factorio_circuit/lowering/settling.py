@@ -54,9 +54,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 from factorio_circuit.ir.state import VectorRegisterRead
@@ -260,6 +262,18 @@ class SettlingVectorLowerer(VectorLowerer):
                 window = self._point_window(result.phase)
             else:
                 window = source_window.from_phase(result.phase)
+        elif isinstance(semantic, VectorTotal):
+            source = self._vector_child(semantic.vector)
+            if source is None:
+                window = (
+                    ValidityWindow(result.phase, None)
+                    if isinstance(semantic.vector, VectorConstant)
+                    else self._point_window(result.phase)
+                )
+            else:
+                target = result.phase - FACTORIO_LATENCY.operation_latency("vector_total", "+")
+                span = self._combined_span((self._aligned_vector_window(source, target),))
+                window = ValidityWindow(result.phase, _end_from_span(result.phase, span))
         elif isinstance(semantic, BinaryOp):
             target = result.phase - FACTORIO_LATENCY.operation_latency("scalar_binary", semantic.op)
             window = self._scalar_operation_window(
@@ -320,6 +334,19 @@ class SettlingVectorLowerer(VectorLowerer):
             if scalar is not None:
                 operand_windows.append(self._aligned_scalar_window(scalar, target))
             span = self._combined_span(tuple(operand_windows))
+            window = ValidityWindow(result.phase, _end_from_span(result.phase, span))
+        elif isinstance(semantic, VectorScalarFilter):
+            vector = self._vector_child(semantic.vector)
+            scalar = self._scalar_child(semantic.scalar)
+            target = result.phase - FACTORIO_LATENCY.operation_latency("vector_filter", semantic.op)
+            filter_windows: list[ValidityWindow] = []
+            if vector is not None:
+                filter_windows.append(self._aligned_vector_window(vector, target))
+            elif isinstance(semantic.vector, VectorConstant):
+                filter_windows.append(ValidityWindow(target, None))
+            if scalar is not None:
+                filter_windows.append(self._aligned_scalar_window(scalar, target))
+            span = self._combined_span(tuple(filter_windows))
             window = ValidityWindow(result.phase, _end_from_span(result.phase, span))
         elif isinstance(semantic, (VectorFilter, VectorSelect)):
             source = self._vector_child(semantic.vector)

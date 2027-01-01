@@ -18,9 +18,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     reachable_operations,
 )
 from factorio_circuit.ir.state import (
@@ -40,7 +42,7 @@ def simplify_module(module: CircuitModule) -> CircuitModule:
         key = id(value)
         if key in memo:
             return memo[key]
-        if isinstance(value, (Input, InputSample, Constant, VectorSignal)):
+        if isinstance(value, (Input, InputSample, Constant, VectorSignal, VectorTotal)):
             result: ScalarValue = value
         elif isinstance(value, BinaryOp):
             result = _simplify_binary(
@@ -81,6 +83,7 @@ def simplify_module(module: CircuitModule) -> CircuitModule:
                 VectorRegisterRead,
                 VectorBinaryOp,
                 VectorScalarOp,
+                VectorScalarFilter,
                 VectorFilter,
                 VectorSelect,
                 EventVectorFlow,

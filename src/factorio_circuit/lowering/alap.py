@@ -40,9 +40,11 @@ from factorio_circuit.ir.semantic import (
     Value,
     VectorBinaryOp,
     VectorFilter,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 from factorio_circuit.ir.state import state_transitions
@@ -103,6 +105,11 @@ def build_alap_schedule(module: CircuitModule, timing: StateTimingPlan) -> AlapS
             demand(value.vector, phase)
             return
 
+        if isinstance(value, VectorTotal):
+            child_phase = phase - FACTORIO_LATENCY.operation_latency("vector_total", "+")
+            demand(value.vector, child_phase)
+            return
+
         if isinstance(value, VectorBinaryOp):
             child_phase = phase - FACTORIO_LATENCY.operation_latency("vector_binary", value.op)
             demand(value.left, child_phase)
@@ -111,6 +118,12 @@ def build_alap_schedule(module: CircuitModule, timing: StateTimingPlan) -> AlapS
 
         if isinstance(value, VectorScalarOp):
             child_phase = phase - FACTORIO_LATENCY.operation_latency("vector_scalar", value.op)
+            demand(value.vector, child_phase)
+            demand(value.scalar, child_phase)
+            return
+
+        if isinstance(value, VectorScalarFilter):
+            child_phase = phase - FACTORIO_LATENCY.operation_latency("vector_filter", value.op)
             demand(value.vector, child_phase)
             demand(value.scalar, child_phase)
             return

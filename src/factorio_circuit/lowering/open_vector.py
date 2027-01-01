@@ -25,6 +25,7 @@ from factorio_circuit.ir.semantic import (
     VectorBinaryOp,
     VectorFilter,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorValue,
@@ -42,7 +43,7 @@ from factorio_circuit.lowering.ir_to_abstract_physical import RealizedValue, Rea
 
 from .vector_binary import realize_vector_binary
 from .vector_select import realize_vector_select
-from .vector_unary import realize_vector_filter, realize_vector_scalar
+from .vector_unary import realize_vector_filter, realize_vector_scalar, realize_vector_scalar_filter
 
 
 class VectorLowerer(_Base):
@@ -95,6 +96,8 @@ class VectorLowerer(_Base):
             result = realize_vector_binary(self, item)
         elif isinstance(item, VectorScalarOp):
             result = realize_vector_scalar(self, item)
+        elif isinstance(item, VectorScalarFilter):
+            result = realize_vector_scalar_filter(self, item)
         elif isinstance(item, VectorSelect):
             result = realize_vector_select(self, item)
         elif isinstance(item, VectorFilter):

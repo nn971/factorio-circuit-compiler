@@ -52,6 +52,7 @@ from factorio_circuit.ir.semantic import (
     VectorBinaryOp,
     VectorFilter,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorValue,
@@ -66,7 +67,11 @@ from factorio_circuit.lowering.ir_to_abstract_physical import (
 )
 from factorio_circuit.lowering.vector_binary import realize_vector_binary
 from factorio_circuit.lowering.vector_select import realize_vector_select
-from factorio_circuit.lowering.vector_unary import realize_vector_filter, realize_vector_scalar
+from factorio_circuit.lowering.vector_unary import (
+    realize_vector_filter,
+    realize_vector_scalar,
+    realize_vector_scalar_filter,
+)
 from factorio_circuit.target.factorio.signals import SIGNAL_EVERYTHING
 
 
@@ -314,6 +319,8 @@ class ClockedPhysicalLowerer(AbstractPhysicalLowerer):
             result = realize_vector_binary(self, value)
         elif isinstance(value, VectorScalarOp):
             result = realize_vector_scalar(self, value)
+        elif isinstance(value, VectorScalarFilter):
+            result = realize_vector_scalar_filter(self, value)
         elif isinstance(value, VectorSelect):
             result = realize_vector_select(self, value)
         elif isinstance(value, VectorFilter):

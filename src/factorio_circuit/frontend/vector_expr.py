@@ -10,11 +10,14 @@ from factorio_circuit.ir.semantic import (
     Compare,
     Constant,
     PayloadShape,
+    ScalarValue,
     VectorBinaryOp,
     VectorFilter,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 
@@ -22,7 +25,7 @@ from .reindex import FlowStepError, reindex_vector
 from .symbolic import CircuitBuildError, Expr, SampleOnReference, VectorEvent
 from .symbolic import SignalsExpr as _SignalsExpr
 
-_VectorNode = VectorBinaryOp | VectorScalarOp | VectorFilter | VectorSelect
+_VectorNode = VectorBinaryOp | VectorScalarOp | VectorScalarFilter | VectorFilter | VectorSelect
 
 
 class SignalsExpr(_SignalsExpr):
@@ -70,40 +73,59 @@ class SignalsExpr(_SignalsExpr):
             return self._wrap_vector(VectorScalarOp("-", self._value, scalar.ir))
         return self._wrap_vector(VectorBinaryOp("-", self._value, self._coerce_vector(other)))
 
-    def __mul__(self, other: Expr | int | bool) -> SignalsExpr:
-        scalar = self._circuit._coerce_scalar(other)
-        return self._wrap_vector(VectorScalarOp("*", self._value, scalar.ir))
+    def __mul__(self, other: object) -> SignalsExpr:
+        return self._binary_vector_or_scalar("*", other)
 
-    def __rmul__(self, other: Expr | int | bool) -> SignalsExpr:
+    def __truediv__(self, other: object) -> SignalsExpr:
+        return self._binary_vector_or_scalar("/", other)
+
+    def __floordiv__(self, other: object) -> SignalsExpr:
+        return self._binary_vector_or_scalar("//", other)
+
+    def _binary_vector_or_scalar(self, op: str, other: object) -> SignalsExpr:
+        if isinstance(other, SampleOnReference):
+            if other.payload_shape is PayloadShape.VECTOR:
+                return self._wrap_vector(
+                    VectorBinaryOp(op, self._value, self._coerce_vector(other))
+                )
+        elif isinstance(other, (VectorEvent, _SignalsExpr)):
+            return self._wrap_vector(VectorBinaryOp(op, self._value, self._coerce_vector(other)))
+        scalar = self._circuit._coerce_scalar(cast(Expr | int | bool, other))
+        return self._wrap_vector(VectorScalarOp(op, self._value, scalar.ir))
+
+    def __rmul__(self, other: object) -> SignalsExpr:
         return self * other
 
     def __neg__(self) -> SignalsExpr:
         return self * -1
 
-    def _filter(self, op: str, right: int) -> SignalsExpr:
-        return self._wrap_vector(VectorFilter(op, self._value, right))
+    def _filter(self, op: str, right: int | Expr) -> SignalsExpr:
+        if isinstance(right, int):
+            return self._wrap_vector(VectorFilter(op, self._value, right))
+        scalar = self._circuit._coerce_scalar(right)
+        return self._wrap_vector(VectorScalarFilter(op, self._value, scalar.ir))
 
-    def filter_eq(self, right: int) -> SignalsExpr:
+    def filter_eq(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count equals ``right``, including their original count."""
         return self._filter("==", right)
 
-    def filter_ne(self, right: int) -> SignalsExpr:
+    def filter_ne(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count differs from ``right``."""
         return self._filter("!=", right)
 
-    def filter_lt(self, right: int) -> SignalsExpr:
+    def filter_lt(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count is less than ``right``."""
         return self._filter("<", right)
 
-    def filter_le(self, right: int) -> SignalsExpr:
+    def filter_le(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count is at most ``right``."""
         return self._filter("<=", right)
 
-    def filter_gt(self, right: int) -> SignalsExpr:
+    def filter_gt(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count is greater than ``right``."""
         return self._filter(">", right)
 
-    def filter_ge(self, right: int) -> SignalsExpr:
+    def filter_ge(self, right: int | Expr) -> SignalsExpr:
         """Preserve lanes whose count is at least ``right``."""
         return self._filter(">=", right)
 
@@ -144,6 +166,14 @@ class SignalsExpr(_SignalsExpr):
         """Return 1 exactly when at least one vector lane is nonzero."""
         anything = VectorSignal(self._value, SignalId("virtual", "signal-anything"))
         return self._circuit._derived(Compare("!=", anything, Constant(0)))
+
+    def total(self) -> Expr:
+        """Return the sum of every numeric lane as one scalar expression."""
+
+        value = self._circuit._annotate_event_flow(VectorTotal(self._value))
+        from .vector_circuit import Expr as RuntimeExpr
+
+        return RuntimeExpr(self._circuit, cast(ScalarValue, value))
 
     def gate(self, condition: Expr | int | bool) -> SignalsExpr:
         """Pass the vector when ``condition`` is nonzero, otherwise produce the empty vector."""

@@ -25,6 +25,7 @@ from factorio_circuit.ir.semantic import (
     VectorInput,
     VectorInputSample,
     VectorSignal,
+    VectorTotal,
     VectorValue,
     is_vector_value,
     reject_event_module,
@@ -177,7 +178,7 @@ def _validate_state_startup_model(module: CircuitModule) -> None:
         seen.add(id(value))
         if isinstance(value, InputSample):
             return value.offset > 0
-        if isinstance(value, (Input, Constant, VectorSignal)):
+        if isinstance(value, (Input, Constant, VectorSignal, VectorTotal)):
             return False
         if isinstance(value, (BinaryOp, Compare)):
             return scalar_has_future_sample(value.left, seen) or scalar_has_future_sample(

@@ -29,9 +29,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 from factorio_circuit.ir.state import StateRegister, StateTransition, VectorRegisterRead
@@ -78,6 +80,8 @@ def evaluate_scalar(value: ScalarValue, context: EvaluationContext) -> int:
         if value.signal == SignalId("virtual", "signal-anything"):
             return int(bool(vector))
         return vector.get(value.signal, 0)
+    if isinstance(value, VectorTotal):
+        return i32(sum(evaluate_vector(value.vector, context).values()))
     if isinstance(value, BinaryOp):
         return apply_binary(
             value.op,
@@ -124,6 +128,14 @@ def evaluate_vector(value: VectorValue, context: EvaluationContext) -> SignalMap
             signal: i32(apply_binary(value.op, amount, scalar))
             for signal, amount in vector.items()
             if i32(apply_binary(value.op, amount, scalar)) != 0
+        }
+    if isinstance(value, VectorScalarFilter):
+        vector = evaluate_vector(value.vector, context)
+        scalar = evaluate_scalar(value.scalar, context)
+        return {
+            signal: amount
+            for signal, amount in vector.items()
+            if apply_compare(value.op, amount, scalar)
         }
     if isinstance(value, VectorSelect):
         return _vector_select(

@@ -3,8 +3,10 @@
 from factorio_circuit.ir.semantic import (
     VectorBinaryOp,
     VectorFilter,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
+    VectorTotal,
 )
 
 from .oracle import Circuit, Oracle, SignalsOracle
@@ -38,6 +40,8 @@ __all__ = [
     "VectorBinaryOp",
     "VectorEvent",
     "VectorFilter",
+    "VectorScalarFilter",
     "VectorScalarOp",
     "VectorSelect",
+    "VectorTotal",
 ]

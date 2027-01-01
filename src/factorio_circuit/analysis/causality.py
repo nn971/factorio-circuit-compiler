@@ -29,9 +29,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
 )
 from factorio_circuit.ir.state import (
     AccumulatorAdd,
@@ -208,6 +210,8 @@ def state_read_occurrences(value: object) -> tuple[VectorRegisterRead, ...]:
         return state_read_occurrences(value.source)
     if isinstance(value, VectorSignal):
         return state_read_occurrences(value.vector)
+    if isinstance(value, VectorTotal):
+        return state_read_occurrences(value.vector)
     if isinstance(value, (BinaryOp, Compare)):
         return (*state_read_occurrences(value.left), *state_read_occurrences(value.right))
     if isinstance(value, Select):
@@ -219,6 +223,8 @@ def state_read_occurrences(value: object) -> tuple[VectorRegisterRead, ...]:
     if isinstance(value, VectorBinaryOp):
         return (*state_read_occurrences(value.left), *state_read_occurrences(value.right))
     if isinstance(value, VectorScalarOp):
+        return (*state_read_occurrences(value.vector), *state_read_occurrences(value.scalar))
+    if isinstance(value, VectorScalarFilter):
         return (*state_read_occurrences(value.vector), *state_read_occurrences(value.scalar))
     if isinstance(value, (VectorFilter, VectorSelect)):
         return state_read_occurrences(value.vector)

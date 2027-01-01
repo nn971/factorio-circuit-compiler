@@ -33,9 +33,11 @@ from factorio_circuit.ir.semantic import (
     VectorFilter,
     VectorInput,
     VectorInputSample,
+    VectorScalarFilter,
     VectorScalarOp,
     VectorSelect,
     VectorSignal,
+    VectorTotal,
     VectorValue,
 )
 from factorio_circuit.ir.state import VectorRegisterRead
@@ -132,6 +134,12 @@ def reindex_scalar(value: ScalarValue, n: int = 1) -> ScalarValue:
             value.name,
             _shift_flow(value.flow, n),
         )
+    if isinstance(value, VectorTotal):
+        return VectorTotal(
+            reindex_vector(value.vector, n),
+            value.name,
+            _shift_flow(value.flow, n),
+        )
     raise FlowStepError(f"unsupported scalar flow value {type(value).__name__}")
 
 
@@ -190,6 +198,13 @@ def reindex_vector(value: VectorValue, n: int = 1) -> VectorValue:
         )
     if isinstance(value, VectorScalarOp):
         return VectorScalarOp(
+            value.op,
+            reindex_vector(value.vector, n),
+            reindex_scalar(value.scalar, n),
+            _shift_flow(value.flow, n),
+        )
+    if isinstance(value, VectorScalarFilter):
+        return VectorScalarFilter(
             value.op,
             reindex_vector(value.vector, n),
             reindex_scalar(value.scalar, n),
