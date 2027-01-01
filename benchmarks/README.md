@@ -385,12 +385,12 @@ tests in `tests/benchmarks/autonomous_mall/`.
 
 ### Controller, reader and composition costs
 
-Measured on the committed implementation. The controller circuit is identical for one, two and
-four workers; worker count is an input-bound constant.
+Measured on the committed implementation. The controller has the same measured cost for one,
+two and four workers; worker count enters as an input-bound constant.
 
 | Component | Entities | Implementation combinators | Relays | Wires | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Controller | 707 | 684 (503 functional, 181 timing alignment) | 1,280 | 2,615 | 23 port markers, 31 non-marker constant-combinator sources, 18 FreezeReg registers, period 15 |
+| Controller | 1,987 | 684 (503 functional, 181 timing alignment) | 1,280 | 2,615 | 707 circuit entities = 684 implementation combinators + 23 port markers; 31 non-marker constant-combinator sources, 18 FreezeReg registers, period 15 |
 | Recipe reader | 25 | 10 conditioning | 0 | 23 | 10 port markers, 1 assembler, 2 bulk inserters, 2 chests |
 
 The 31 controller constant-combinator sources encode the catalogue item/recipe ranks, product
@@ -427,15 +427,15 @@ inter-assignment cleanup and idle time. Zero and already-met targets settle with
 
 | Workload | Workers | Offers | Assigned crafts | Elapsed ticks | Peak concurrent | Worker occupation |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lean five fast splitters | 2 | 6 | 268 | 26,277 | 2 | 54.1% |
+| Lean five fast splitters | 2 | 6 | 268 | 28,077 | 2 | 50.4% |
 | Surplus stock | 2 | 6 | 268 | 27,087 | 2 | 53.0% |
 | Changed input | 2 | 7 | 50 | 13,722 | 2 | 37.1% |
 | Worker-slot reuse | 2 | 3 | 102 | 6,612 | 2 | 66.2% |
 | Zero target | 2 | 0 | 0 | 87 | 0 | 0.0% |
 | Already-met target | 2 | 0 | 0 | 87 | 0 | 0.0% |
-| Target change after settlement | 2 | 8 | 54 | 16,602 | 2 | 34.3% |
+| Target change after settlement | 2 | 8 | 54 | 16,092 | 2 | 35.7% |
 | Raw shortage and restoration | 2 | 9 | 54 | 19,527 | 2 | 30.2% |
-| Fault recovery | 2 | 6 | 268 | 29,127 | 2 | 50.1% |
+| Fault recovery | 2 | 6 | 268 | 28,602 | 2 | 49.4% |
 | Four-worker changed input | 4 | 7 | 50 | 17,997 | 4 | 24.6% |
 
 The measured lean and four-worker scheduling histories (window snapshot tick; offer payload;
@@ -444,9 +444,9 @@ receipt tick/worker) are:
 | Case | Snapshot | Offers | Receipts |
 | --- | ---: | --- | --- |
 | Lean, 2 workers | 536 | cable × 113, gear × 60 | cable 579/w0, gear 817/w1 |
-| Lean | 8,801 | circuit × 75, belt × 10 | circuit 8,839/w0, belt 9,091/w1 |
-| Lean | 18,401 | splitter × 5 | splitter 18,443/w0 |
-| Lean | 22,436 | fast-splitter × 5 | fast-splitter 22,475/w0 |
+| Lean | 8,966 | circuit × 75, belt × 10 | circuit 9,007/w0, belt 9,245/w1 |
+| Lean | 19,931 | splitter × 5 | splitter 19,969/w0 |
+| Lean | 24,311 | fast-splitter × 5 | fast-splitter 24,351/w0 |
 | Four workers | 536 | cable × 21, gear × 10, circuit × 1, belt × 2 | cable 579/w0, gear 817/w1, circuit 1,069/w2, belt 1,335/w3 |
 | Four workers | 5,471 | circuit × 14 | circuit 5,521/w0 |
 | Four workers | 9,386 | splitter × 1 | splitter 9,427/w0 |
@@ -455,6 +455,6 @@ receipt tick/worker) are:
 The four-worker first window captures all four workers before the short circuit and belt jobs
 finish. The two-worker target-change case issues `gear × 1` from the initial window
 (snapshot 596, receipt 635/w0), then after the target changes at tick 2,800 it replans to
-`fast-splitter × 1` with windows at 3,326, 7,346, 11,786 and 14,501. These are measured
+`fast-splitter × 1` with windows at 3,326, 7,316, 11,351 and 14,051. These are measured
 histories, not hard-coded gameplay contracts; the acceptance tests assert the reference policy
 windows and the structural/conservation invariants.
