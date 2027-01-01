@@ -138,6 +138,7 @@ class ProbeSpec:
     entity: int
     fields: tuple[str, ...] = ()
     inventories: tuple[str, ...] = ()
+    final_only: bool = False
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -145,6 +146,7 @@ class ProbeSpec:
             "entity": self.entity,
             "fields": list(self.fields),
             "inventories": list(self.inventories),
+            "final_only": self.final_only,
         }
 
 
@@ -190,6 +192,11 @@ class Fixture:
     round_settle_ticks: int = 0
     worker_count: int = 0
     round_slot_reuse: bool = False
+    sparse_schedule: bool = False
+    hold_schedule: bool = False
+    stop_port: str | None = None
+    stop_ticks: int = 0
+    stop_after_tick: int = 0
 
     def input_ports(self) -> tuple[PortBinding, ...]:
         return tuple(port for port in self.ports if port.direction == "input")
@@ -227,6 +234,11 @@ class Fixture:
             "round_settle_ticks": self.round_settle_ticks,
             "worker_count": self.worker_count,
             "round_slot_reuse": self.round_slot_reuse,
+            "sparse_schedule": self.sparse_schedule,
+            "hold_schedule": self.hold_schedule,
+            "stop_port": self.stop_port,
+            "stop_ticks": self.stop_ticks,
+            "stop_after_tick": self.stop_after_tick,
         }
 
     @classmethod
@@ -269,6 +281,7 @@ class Fixture:
                     inventories=tuple(
                         str(v) for v in cast(Sequence[object], probe.get("inventories", ()))
                     ),
+                    final_only=bool(probe.get("final_only", False)),
                 )
                 for probe in cast(Sequence[Mapping[str, object]], raw.get("probes", ()))
             ),
@@ -296,6 +309,11 @@ class Fixture:
             round_settle_ticks=int(cast(int, raw.get("round_settle_ticks", 0))),
             worker_count=int(cast(int, raw.get("worker_count", 0))),
             round_slot_reuse=bool(raw.get("round_slot_reuse", False)),
+            sparse_schedule=bool(raw.get("sparse_schedule", False)),
+            hold_schedule=bool(raw.get("hold_schedule", False)),
+            stop_port=(None if raw.get("stop_port") is None else str(raw.get("stop_port"))),
+            stop_ticks=int(cast(int, raw.get("stop_ticks", 0))),
+            stop_after_tick=int(cast(int, raw.get("stop_after_tick", 0))),
         )
 
 
@@ -318,13 +336,17 @@ def validate_fixture(fixture: Fixture) -> None:
     if len(set(fixture.driven_ports)) != len(fixture.driven_ports):
         raise ValueError("fixture driven_ports must be unique")
     for index, row in enumerate(fixture.schedule):
-        missing = set(fixture.driven_ports) - set(row)
         extra = set(row) - set(fixture.driven_ports)
-        if missing or extra:
-            raise ValueError(
-                f"schedule row {index} must contain exactly the driven ports; "
-                f"missing={sorted(missing)} extra={sorted(extra)}"
-            )
+        if fixture.sparse_schedule:
+            if extra:
+                raise ValueError(f"schedule row {index} contains non-driven ports: {sorted(extra)}")
+        else:
+            missing = set(fixture.driven_ports) - set(row)
+            if missing or extra:
+                raise ValueError(
+                    f"schedule row {index} must contain exactly the driven ports; "
+                    f"missing={sorted(missing)} extra={sorted(extra)}"
+                )
         for name, value in row.items():
             port = fixture.port(name)
             _validate_drive_value(port, value, index)
@@ -383,10 +405,27 @@ def validate_fixture(fixture: Fixture) -> None:
                             f"round {round_index} offer {offer_index} count for {key!r} "
                             "must be a positive integer"
                         )
-    if fixture.early_finish and not fixture.rounds:
-        raise ValueError("early_finish requires a round script")
+    if fixture.early_finish and not (fixture.rounds or fixture.stop_port):
+        raise ValueError("early_finish requires a round script or a stop port")
     if fixture.round_slot_reuse and not fixture.rounds:
         raise ValueError("round_slot_reuse requires a round script")
+    if fixture.hold_schedule and not fixture.schedule:
+        raise ValueError("hold_schedule requires at least one schedule row")
+    if fixture.stop_ticks < 0:
+        raise ValueError("stop_ticks must be non-negative")
+    if fixture.stop_after_tick < 0:
+        raise ValueError("stop_after_tick must be non-negative")
+    if fixture.stop_after_tick > 0 and fixture.stop_port is None:
+        raise ValueError("stop_after_tick requires a stop_port")
+    if fixture.stop_port is not None:
+        if fixture.stop_ticks <= 0:
+            raise ValueError("stop_port requires positive stop_ticks")
+        try:
+            stop = fixture.port(fixture.stop_port)
+        except ValueError as exc:
+            raise ValueError(f"stop_port {fixture.stop_port!r} is not a port") from exc
+        if stop.direction != "output" or stop.signal is None:
+            raise ValueError("stop_port must name a scalar output port")
 
 
 def _validate_drive_value(port: PortBinding, value: object, row_index: int) -> None:

@@ -3,6 +3,7 @@
 -- scenario-local fixture.lua containing one JSON payload.
 
 local module = require("fixture")
+local attach_final_probes
 local fixture
 local surface
 local player
@@ -24,6 +25,8 @@ local state = {
   actions_by_tick = {},
   deadline = 0,
   record_rows = 0,
+  stop_count = 0,
+  driven_values = {},
 }
 
 local function trace_filename()
@@ -94,6 +97,7 @@ local function fail(message)
   end
   state.finished = true
   stop_handlers()
+  attach_final_probes()
   local diagnostics = {tostring(message)}
   write_trace(false, diagnostics)
   write_record("failed", diagnostics, false)
@@ -823,12 +827,26 @@ local function read_probe(spec)
   return result
 end
 
-local function collect_probes()
+local function collect_probes(include_final)
   local result = {}
   for _, spec in ipairs(state.probe_specs) do
-    result[spec.name] = read_probe(spec)
+    if include_final or not spec.final_only then
+      result[spec.name] = read_probe(spec)
+    end
   end
   return result
+end
+
+attach_final_probes = function()
+  local row = state.rows[#state.rows]
+  if not row then
+    return
+  end
+  for _, spec in ipairs(state.probe_specs) do
+    if spec.final_only then
+      row.probes[spec.name] = read_probe(spec)
+    end
+  end
 end
 
 local function check_power()
@@ -903,9 +921,23 @@ local function run_actions(tick_index)
   return true
 end
 
+local function copy_value(port, value)
+  if port.signal then
+    return value
+  end
+  local copy = {}
+  for key, count in pairs(value) do
+    copy[key] = count
+  end
+  return copy
+end
+
 local function apply_drive(tick_index)
   local schedule_index = tick_index + 1
   local row = fixture.schedule[schedule_index]
+  if row == nil and fixture.hold_schedule and #(fixture.schedule or {}) > 0 then
+    row = fixture.schedule[#fixture.schedule]
+  end
   local applied = {}
   for _, drive_name in ipairs(fixture.driven_ports or {}) do
     local port = state.ports[drive_name]
@@ -916,7 +948,19 @@ local function apply_drive(tick_index)
     if row then
       value = row[drive_name]
     end
-    if value == nil then
+    if fixture.sparse_schedule then
+      if value == nil then
+        value = state.driven_values[drive_name]
+      end
+      if value == nil then
+        if port.signal then
+          value = 0
+        else
+          value = {}
+        end
+      end
+      state.driven_values[drive_name] = copy_value(port, value)
+    elseif value == nil then
       if port.signal then
         value = 0
       else
@@ -924,15 +968,7 @@ local function apply_drive(tick_index)
       end
     end
     set_input_value(port, value)
-    if port.signal then
-      applied[drive_name] = value
-    else
-      local copy = {}
-      for key, count in pairs(value) do
-        copy[key] = count
-      end
-      applied[drive_name] = copy
-    end
+    applied[drive_name] = copy_value(port, value)
   end
   return applied
 end
@@ -953,7 +989,7 @@ local function record_row(tick_index, tick)
     tick = tick,
     inputs = inputs,
     outputs = outputs,
-    probes = collect_probes(),
+    probes = collect_probes(false),
   }
   if #(state.rounds or {}) > 0 then
     row.sequence = {
@@ -973,6 +1009,7 @@ local function finish_success()
   end
   state.finished = true
   stop_handlers()
+  attach_final_probes()
   local diagnostics = {}
   write_trace(true, diagnostics)
   write_record("passed", diagnostics, true)
@@ -1171,6 +1208,18 @@ local function on_trace_tick(event)
     return
   end
   row.applied = apply_drive(tick_index)
+  if fixture.stop_port ~= nil and tick_index >= (fixture.stop_after_tick or 0) then
+    local stop_value = observed_scalar(row, fixture.stop_port)
+    if stop_value > 0 then
+      state.stop_count = state.stop_count + 1
+    else
+      state.stop_count = 0
+    end
+    if state.stop_count >= fixture.stop_ticks then
+      finish_success()
+      return
+    end
+  end
   if #(state.rounds or {}) > 0 then
     local applied = update_offer_script(row)
     if applied ~= nil then

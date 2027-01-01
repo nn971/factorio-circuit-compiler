@@ -210,6 +210,11 @@ def make_fixture(
     round_settle_ticks: int = 0,
     worker_count: int = 0,
     round_slot_reuse: bool = False,
+    sparse_schedule: bool = False,
+    hold_schedule: bool = False,
+    stop_port: str | None = None,
+    stop_ticks: int = 0,
+    stop_after_tick: int = 0,
 ) -> Fixture:
     entities, wires = blueprint_metadata(blueprint)
     total_rows = record_rows if record_rows is not None else len(schedule) + 1
@@ -239,6 +244,7 @@ def make_fixture(
                 inventories=tuple(
                     str(v) for v in cast(Sequence[object], probe.get("inventories", ()))
                 ),
+                final_only=bool(probe.get("final_only", False)),
             )
             for probe in probes
         ),
@@ -257,6 +263,11 @@ def make_fixture(
         round_settle_ticks=round_settle_ticks,
         worker_count=worker_count,
         round_slot_reuse=round_slot_reuse,
+        sparse_schedule=sparse_schedule,
+        hold_schedule=hold_schedule,
+        stop_port=stop_port,
+        stop_ticks=stop_ticks,
+        stop_after_tick=stop_after_tick,
     )
     return fixture
 
