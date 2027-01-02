@@ -60,7 +60,7 @@ and record.
 | Vector and color | `test_vector_and_color_exact_maps_and_clear` | Red/green shared identity maps stay separate; 64-lane whole-vector map is exact and clears without stale lanes |
 | Event crossing | `test_event_crossing_sum_into_interval_and_valid` | `SumInto` right-closed intervals: payloads 2+3+5 sum to 10, simultaneous pulse included, next empty interval is payload zero with valid high; raw trace matches `PhysicalSimulator` |
 | J3 device | `tests/in_game/test_j3_device.py` | Real assembler probe, disabled control, and a fresh delayed-enable validation trial |
-| Autonomous mall closed loop | `tests/in_game/test_autonomous_mall.py` | Compiled controller, shared recipe reader and L worker pool over real robots: exact crafts, conservation, policy-window and controller replay audits, power/logistics coverage and four-worker concurrency |
+| Autonomous mall closed loop | `tests/in_game/test_autonomous_mall.py` | Compiled controller, shared recipe reader and L worker pool over real robots: exact crafts, conservation, policy-window and controller replay audits, multi-cycle status stability and target reactivation, power/logistics coverage and four-worker concurrency |
 
 ## Timing convention
 
@@ -239,9 +239,12 @@ substation-coverage checks; the physical cost report is
 `uv run python -m benchmarks.autonomous_mall.worker_costs --output worker-costs.json`.
 `tests/in_game/test_autonomous_mall.py` composes the compiled controller, one shared recipe
 reader and the L worker pool into a powered and logistics-covered layout. It runs the lean,
-surplus, changed-input, worker-slot reuse, zero-target, already-met, post-settlement target-change
-and four-worker workloads, and replays the real controller input nets through a fresh standalone
-controller module. Independent native-completion, recipe-balance, offer-protocol and settled
+surplus, changed-input, worker-slot reuse, zero-target, already-met, post-settlement target-change,
+target-stability and four-worker workloads, and replays the real controller input nets through a
+fresh standalone controller module. Stability cases observe the controller across multiple
+15-tick state periods after settled, blocked or fault rises and verify continuous status, no
+unnecessary dispatch while settled, reactivation after a target change, and recovery from
+blocked or fault state. Independent native-completion, recipe-balance, offer-protocol and settled
 policy-window audits are in `benchmarks/autonomous_mall/closed_loop_production.py`; Python-level
 metadata, reference-policy and audit-mutation tests are in `tests/benchmarks/autonomous_mall/`.
 The composed layout check verifies serialized collision/wire-reach structure, red/green

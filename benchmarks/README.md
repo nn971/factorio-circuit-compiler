@@ -390,18 +390,18 @@ two and four workers; worker count enters as an input-bound constant.
 
 | Component | Entities | Implementation combinators | Relays | Wires | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Controller | 1,987 | 684 (503 functional, 181 timing alignment) | 1,280 | 2,615 | 707 circuit entities = 684 implementation combinators + 23 port markers; 31 non-marker constant-combinator sources, 18 FreezeReg registers, period 15 |
+| Controller | 2,269 | 688 (505 functional, 183 timing alignment) | 1,558 | 2,907 | 711 circuit entities = 688 implementation combinators + 23 port markers; 31 non-marker constant-combinator sources, 18 FreezeReg registers, period 15 |
 | Recipe reader | 25 | 10 conditioning | 0 | 23 | 10 port markers, 1 assembler, 2 bulk inserters, 2 chests |
 
 The 31 controller constant-combinator sources encode the catalogue item/recipe ranks, product
 yields, raw/supported masks, mode constants and fixed accounting lanes. Controller compilation is
-about 47 s per worker count on the measured machine; this is informational Python/layout time.
+about 73 s per worker count on the measured machine; this is informational Python/layout time.
 
 | Closed loop | Entities | Wires | Relays | Substations | Energy interfaces | Roboports | Logistic chests | Footprint (tiles) | Area (tiles²) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| 1 worker | 3,145 | 3,853 | 1,813 | 64 | 45 | 6 | 5 | 128.4 × 172.9 | 22,200.36 |
-| 2 workers | 4,117 | 4,972 | 2,289 | 89 | 60 | 7 | 8 | 168.9 × 176.4 | 29,793.96 |
-| 4 workers | 6,115 | 7,260 | 3,284 | 134 | 95 | 10 | 14 | 172.4 × 235.4 | 40,582.96 |
+| 1 worker | 3,434 | 4,146 | 2,092 | 66 | 49 | 6 | 5 | 118.5 × 175.9 | 20,844.15 |
+| 2 workers | 4,407 | 5,262 | 2,565 | 91 | 67 | 8 | 8 | 159.0 × 179.4 | 28,524.60 |
+| 4 workers | 6,405 | 7,555 | 3,565 | 136 | 98 | 10 | 14 | 164.2 × 238.4 | 39,145.28 |
 
 Composed totals include the L worker pool, controller, shared reader, inter-module wiring and
 power/logistics infrastructure. Each composition was checked for serialized collision and
@@ -415,8 +415,9 @@ The real-engine acceptance includes the exact lean five-fast-splitter reference,
 changed input, reused worker slots, zero and already-met targets, post-settlement target change,
 raw-shortage blocking with controlled stock restoration, unsupported-target fault recovery, a full
 four-worker first-window capture, controller-input replay through a fresh standalone controller
-module, and every independent conservation/protocol/policy check described in the controller
-contract. `tests/in_game/test_autonomous_mall.py` is the permanent acceptance entry point.
+module, multi-cycle settled/blocked/fault stability with target reactivation, and every independent
+conservation/protocol/policy check described in the controller contract.
+`tests/in_game/test_autonomous_mall.py` is the permanent acceptance entry point.
 
 ### Production timing and scheduling history
 
@@ -424,18 +425,21 @@ Measured on the final two- and four-worker compositions in real Factorio 2.1.28 
 ticks span the recorded trace; worker occupation is the sum of each assignment's
 `ready - accepted` interval divided by `workers × elapsed_ticks` and therefore includes
 inter-assignment cleanup and idle time. Zero and already-met targets settle without dispatch.
+Zero, already-met, target-change, restoration and fault rows include the multi-cycle settled
+stability observation tail.
 
 | Workload | Workers | Offers | Assigned crafts | Elapsed ticks | Peak concurrent | Worker occupation |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lean five fast splitters | 2 | 6 | 268 | 28,077 | 2 | 50.4% |
-| Surplus stock | 2 | 6 | 268 | 27,087 | 2 | 53.0% |
-| Changed input | 2 | 7 | 50 | 13,722 | 2 | 37.1% |
-| Worker-slot reuse | 2 | 3 | 102 | 6,612 | 2 | 66.2% |
-| Zero target | 2 | 0 | 0 | 87 | 0 | 0.0% |
-| Already-met target | 2 | 0 | 0 | 87 | 0 | 0.0% |
-| Target change after settlement | 2 | 8 | 54 | 16,092 | 2 | 35.7% |
-| Raw shortage and restoration | 2 | 9 | 54 | 19,527 | 2 | 30.2% |
-| Fault recovery | 2 | 6 | 268 | 28,602 | 2 | 49.4% |
+| Lean five fast splitters | 2 | 6 | 268 | 26,652 | 2 | 54.8% |
+| Surplus stock | 2 | 6 | 268 | 26,607 | 2 | 54.4% |
+| Changed input | 2 | 7 | 50 | 13,932 | 2 | 36.1% |
+| Worker-slot reuse | 2 | 3 | 102 | 6,612 | 2 | 66.3% |
+| Zero target | 2 | 0 | 0 | 160 | 0 | 0.0% |
+| Already-met target | 2 | 0 | 0 | 160 | 0 | 0.0% |
+| Target change after settlement | 2 | 8 | 54 | 16,675 | 2 | 34.2% |
+| Raw shortage and restoration | 2 | 9 | 54 | 19,600 | 2 | 30.1% |
+| Target stability: met → zero → cable | 2 | 1 | 3 | 3,925 | 1 | 12.2% |
+| Fault recovery | 2 | 6 | 268 | 27,235 | 2 | 53.6% |
 | Four-worker changed input | 4 | 7 | 50 | 17,997 | 4 | 24.6% |
 
 The measured lean and four-worker scheduling histories (window snapshot tick; offer payload;
@@ -444,9 +448,9 @@ receipt tick/worker) are:
 | Case | Snapshot | Offers | Receipts |
 | --- | ---: | --- | --- |
 | Lean, 2 workers | 536 | cable × 113, gear × 60 | cable 579/w0, gear 817/w1 |
-| Lean | 8,966 | circuit × 75, belt × 10 | circuit 9,007/w0, belt 9,245/w1 |
-| Lean | 19,931 | splitter × 5 | splitter 19,969/w0 |
-| Lean | 24,311 | fast-splitter × 5 | fast-splitter 24,351/w0 |
+| Lean | 9,041 | circuit × 75, belt × 10 | circuit 9,077/w0, belt 9,315/w1 |
+| Lean | 18,836 | splitter × 5 | splitter 18,877/w0 |
+| Lean | 22,796 | fast-splitter × 5 | fast-splitter 22,839/w0 |
 | Four workers | 536 | cable × 21, gear × 10, circuit × 1, belt × 2 | cable 579/w0, gear 817/w1, circuit 1,069/w2, belt 1,335/w3 |
 | Four workers | 5,471 | circuit × 14 | circuit 5,521/w0 |
 | Four workers | 9,386 | splitter × 1 | splitter 9,427/w0 |
@@ -455,6 +459,8 @@ receipt tick/worker) are:
 The four-worker first window captures all four workers before the short circuit and belt jobs
 finish. The two-worker target-change case issues `gear × 1` from the initial window
 (snapshot 596, receipt 635/w0), then after the target changes at tick 2,800 it replans to
-`fast-splitter × 1` with windows at 3,326, 7,316, 11,351 and 14,051. These are measured
+`fast-splitter × 1` with windows at 3,326, 7,346, 11,786 and 14,501. These are measured
 histories, not hard-coded gameplay contracts; the acceptance tests assert the reference policy
-windows and the structural/conservation invariants.
+windows and the structural/conservation invariants. The target-stability case settles initially
+with an already-met target, passes through a zero-target settled phase, then reactivates to
+`copper-cable × 3` (window snapshot 1,736, receipt 1,783/w0) and settles again.

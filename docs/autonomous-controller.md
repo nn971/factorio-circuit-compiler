@@ -147,7 +147,8 @@ the controller's status outputs for conservation. It:
 
 Engine acceptance is in `tests/in_game/test_autonomous_mall.py`. It covers the lean five-fast-
 splitter reference, surplus stock, changed input, reused worker slots while a long job runs,
-zero and already-met targets, an intermediate target changed after settlement, controller replay
+zero and already-met targets, an intermediate target changed after settlement, a met → zero →
+reactivated target sequence, multi-cycle settled/blocked/fault status stability, controller replay
 and a four-worker run that captures a full first window concurrently. The test also validates
 the composed layout's collision and wire-reach structure, public connectivity, power coverage,
 substation sources, logistic chest coverage and roboport connectivity. Python-level metadata,
